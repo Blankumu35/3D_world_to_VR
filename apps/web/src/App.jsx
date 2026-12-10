@@ -9,8 +9,12 @@ import { RestorePrompt } from './components/Editor/RestorePrompt';
 import { SidePanel } from './components/Editor/SidePanel';
 import { ViewInVRDialog } from './components/Editor/ViewInVRDialog';
 import { PromptPanel } from './components/Generator/PromptPanel';
-import { generatedModelUrl } from './services/generate';
+import { GuidePanel } from './components/Guide/GuidePanel';
+import { WorldsDialog } from './components/Editor/WorldsDialog';
+import { saveWorld, getWorld, readCurrentWorldId, writeCurrentWorldId } from './services/worlds';
+import { generatedModelUrl, startRig, waitForJob } from './services/generate';
 import { resolveAssetUrl } from './services/publish';
+import { keepInLibrary, saveLinkToLibrary } from './services/library';
 import {
   writeAutosave,
   readAutosave,
@@ -20,6 +24,7 @@ import {
 } from './services/autosave';
 //import { InteractableControls } from './components/Editor/InteractableControls';
 import { CharacterControls } from './components/Controls/CharacterControls';
+import { DEFAULT_JUMP_HEIGHT } from './playcanvas/AppManager';
 import { PlayerModePanel } from './components/Controls/PlayerModePanel';
 //import { InteractionHint } from './components/Controls/InteractionHint';
 
@@ -29,12 +34,47 @@ import { PlayerModePanel } from './components/Controls/PlayerModePanel';
 const AUTOSAVE_INTERVAL_MS = 3000;
 
 const DEFAULT_TITLE = 'My world';
+const JUMP_HEIGHT_KEY = 'vr-world-builder.jump-height';
+
+/** Downloads a world as a .world.json file (used when the server is off). */
+function downloadWorldFile(scene) {
+  const blob = new Blob([JSON.stringify(scene, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = (scene.meta.title.replace(/[^a-z0-9]+/gi, '-').toLowerCase() || 'world') + '.world.json';
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+/** The jump height chosen last time in this browser (metres). */
+function readJumpHeight() {
+  try {
+    return Number(localStorage.getItem(JUMP_HEIGHT_KEY)) || DEFAULT_JUMP_HEIGHT;
+  } catch {
+    return DEFAULT_JUMP_HEIGHT;
+  }
+}
 const DEFAULT_LIGHTING = { timeOfDay: 12, shadows: true };
 
 export function App() {
   const engineRef = useRef(null);
   const [isImporting, setIsImporting] = useState(false);
   const [selection, setSelection] = useState(null);
+  // Bumped after "Save to My things" so the left panel reloads its list.
+  const [libraryVersion, setLibraryVersion] = useState(0);
+  // The guide character's chat (components/Guide/GuidePanel), also opened
+  // by pressing E next to a Guide placed in the world.
+  const [guideOpen, setGuideOpen] = useState(false);
+  // "My worlds": which saved world is on screen (so Save updates it), the
+  // Open world dialog, and when this world was last saved.
+  const [currentWorldId, setCurrentWorldIdState] = useState(readCurrentWorldId);
+  const [worldsOpen, setWorldsOpen] = useState(false);
+  const [lastSaved, setLastSaved] = useState(null);
+  const setCurrentWorldId = (id) => {
+    setCurrentWorldIdState(id);
+    writeCurrentWorldId(id);
+  };
 
   // Everything in the world, for the "Things" list. AppManager pushes a
   // fresh copy whenever something is added, removed, renamed or becomes
@@ -47,6 +87,8 @@ export function App() {
   );
   const [playerEntityId, setPlayerEntityId] = useState(null);
   const [playerView, setPlayerView] = useState('third-person');
+  // Maximum jump height in metres (Player tab slider), remembered in this browser.
+  const [jumpHeight, setJumpHeight] = useState(readJumpHeight);
   const [worldTitle, setWorldTitle] = useState(DEFAULT_TITLE);
   // Mirrors AppManager.environmentState.lighting for the Sun & moon controls.
   const [lighting, setLighting] = useState(DEFAULT_LIGHTING);
@@ -84,6 +126,9 @@ export function App() {
 
   const handleEngineReady = useCallback((engineInstance) => {
     engineRef.current = engineInstance;
+    engineInstance.setJumpHeight(readJumpHeight());
+    // Development only: lets automated browser tests read the engine.
+    if (import.meta.env.DEV) window.__engine = engineInstance;
     // setInteractionPromptHandler is a plain setter on AppManager rather
     // than one of Canvas3D's constructor-time callbacks (onSelectionChange
     // etc.) — wiring it here, right where engineRef itself is captured,
@@ -94,6 +139,7 @@ export function App() {
     // type does when the player presses E.
     engineInstance.setInteractionHandler((id, action) => {
       if (action?.type === 'message') showInteractionMessage(action.text);
+      if (action?.type === 'guide') setGuideOpen(true);
     });
 
     // Offer to restore the last autosaved world, if there's one worth
@@ -193,7 +239,7 @@ export function App() {
   // Shared by: library-card click, library-card drag-drop onto the canvas,
   // and the "upload your own" file/URL form — all three go through the same
   // engine call so objects and environments behave consistently everywhere.
-  const handleAddAsset = async ({ id, source, name, type, assetRef: givenRef }, screenPos) => {
+  const handleAddAsset = async ({ id, source, name, type, assetRef: givenRef, preset, interaction }, screenPos) => {
     if (!engineRef.current) return;
 
     setIsImporting(true);
@@ -215,6 +261,12 @@ export function App() {
         : { name, type: 'object', assetRef };
 
       await engineRef.current.loadGlbAsset(assetId, source, position, loadOptions);
+
+      // Something saved to My things comes back at the size and turn it
+      // was saved with.
+      if (preset) engineRef.current.applyPreset(assetId, preset);
+      // Library items can come with a behaviour, e.g. the Guide opens its chat.
+      if (interaction) engineRef.current.setInteractable(assetId, interaction);
 
       if (isEnvironment) {
         // Move the viewpoint to stand at the centre of a newly-added
@@ -242,10 +294,102 @@ export function App() {
       assetRef: { source: 'generated', id: assetId }
     });
 
+  // "Save to My things" (TransformPanel): keeps the selected object, at its
+  // current size and turn, as a card in the left panel. A model that's
+  // already stored (built-in, generated, kept) is saved as a link; one
+  // added from this computer is uploaded first, and the object in the world
+  // then points at the stored copy so this world can be saved too.
+  // Resolves to the saved item; throws with a message the panel shows.
+  const handleSaveToLibrary = async () => {
+    const engine = engineRef.current;
+    if (!engine || !selection) return null;
+    const entityId = selection.id;
+    const info = engine.getSaveInfo(entityId);
+    if (!info) throw new Error('Pick something to save first.');
+    const { name, type, preset } = info;
+
+    let item;
+    if (info.assetRef) {
+      item = await saveLinkToLibrary({ name, type, model: info.assetRef, preset });
+    } else {
+      const src = info.localSource;
+      let blob = null;
+      if (src instanceof Blob) {
+        if (src.name && !/\.glb$/i.test(src.name)) {
+          throw new Error('Only .glb models can be saved. This one is a .gltf, which needs its other files next to it.');
+        }
+        blob = src;
+      } else if (typeof src === 'string') {
+        try {
+          const res = await fetch(src);
+          if (res.ok) blob = await res.blob();
+        } catch {
+          // the other website blocked it, or we're offline
+        }
+        if (!blob) throw new Error('The website this model came from would not let it be saved.');
+      } else {
+        throw new Error('This model can\'t be saved.');
+      }
+      item = await keepInLibrary(blob, { name, type, preset });
+      engine.setAssetRef(entityId, item.model);
+    }
+    setLibraryVersion((v) => v + 1);
+    return item;
+  };
+
+  // "Make it move" (TransformPanel): rigs the selected AI-made model and puts
+  // the moving version where it stood, at the same size and turn. If it was
+  // the player, the new one becomes the player. onProgress(job) gets each
+  // poll so the button can show the stage. Throws with a child-readable
+  // message on failure.
+  const handleMakeItMove = async (onProgress) => {
+    const engine = engineRef.current;
+    if (!engine || !selection) return null;
+    const entityId = selection.id;
+    const before = engine.getTransform(entityId);
+    if (!before || before.source !== 'generated') {
+      throw new Error('Only things made with the AI maker can learn to move.');
+    }
+    const { job } = await startRig(before.assetId);
+    onProgress?.(job);
+    const done = await waitForJob(job.id, onProgress);
+    if (done.status !== 'done') throw new Error(done.error || 'It could not learn to move.');
+
+    // The engine may have been torn down, or the object deleted, meanwhile.
+    if (engineRef.current !== engine || !engine.getTransform(entityId)) return done;
+    const info = engine.getSaveInfo(entityId);
+    const wasPlayer = engine.activePlayerId === entityId;
+    const newId = `obj_${Date.now()}`;
+    await engine.loadGlbAsset(newId, generatedModelUrl(done.assetId), before.position, {
+      name: before.name,
+      type: 'object',
+      assetRef: { source: 'generated', id: done.assetId },
+      autoSelect: false
+    });
+    // The rigged file is a different model, so its import size is worked out
+    // afresh; only the user's size level and turn carry over.
+    engine.applyPreset(newId, { scaleLevel: info.preset.scaleLevel, rotation: info.preset.rotation });
+    engine.removeEntity(entityId);
+    if (wasPlayer) engine.setActivePlayer(newId);
+    engine.selectEntity(newId);
+    return done;
+  };
+
   // Dropped from the AssetLibraryPanel onto the canvas
   const handleDropAsset = (asset, screenPos) => {
     handleAddAsset(asset, screenPos);
   };
+
+  // Jump height: give it to the engine and remember it. (A new engine reads
+  // the saved value itself, in handleEngineReady.)
+  useEffect(() => {
+    engineRef.current?.setJumpHeight(jumpHeight);
+    try {
+      localStorage.setItem(JUMP_HEIGHT_KEY, String(jumpHeight));
+    } catch {
+      // storage blocked: the setting just won't survive a reload
+    }
+  }, [jumpHeight]);
 
   // Character movement isn't tied to the current selection — it reads/writes
   // the camera's own "standing" position — so it doesn't go through
@@ -403,40 +547,85 @@ export function App() {
     }
   };
 
-  const handleSaveScene = () => {
+  // "Save world": stores the world on the world server ("My worlds"), with
+  // a small picture for the Open world list. Saving again updates the same
+  // world. If the server isn't running, offers a .world.json download instead.
+  const handleSaveScene = async () => {
     const engine = engineRef.current;
     if (!engine) return;
+    let scene;
+    let warnings;
     try {
-      const { scene, warnings } = engine.serializeScene({ title: worldTitle });
-      const blob = new Blob([JSON.stringify(scene, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      const fileName = (scene.meta.title.replace(/[^a-z0-9]+/gi, '-').toLowerCase() || 'world') + '.world.json';
-      link.href = url;
-      link.download = fileName;
-      link.click();
-      URL.revokeObjectURL(url);
+      ({ scene, warnings } = engine.serializeScene({ title: worldTitle }));
+    } catch (err) {
+      console.error(err);
+      alert(err.message);
+      return;
+    }
+    try {
+      const thumbnail = await engine.captureThumbnail();
+      const world = await saveWorld({ id: currentWorldId, scene, thumbnail });
+      setCurrentWorldId(world.id);
+      setLastSaved(new Date());
       if (warnings.length) alert('Saved, but some things were left out:\n\n' + warnings.join('\n'));
+    } catch (err) {
+      console.error(err);
+      if (window.confirm(`${err.message}\n\nDownload this world as a file instead?`)) downloadWorldFile(scene);
+    }
+  };
+
+  // Opening something replaces what's on screen; check first if there's anything.
+  const okToReplace = (what) => {
+    const engine = engineRef.current;
+    if (!engine || engine.entities.size === 0) return true;
+    return window.confirm(`Open ${what}? What's on screen now will be replaced. Save it first if you want to keep it.`);
+  };
+
+  // From the Open world dialog.
+  const handleOpenWorld = async (summary) => {
+    if (!engineRef.current || !okToReplace(`"${summary.title}"`)) return;
+    try {
+      const world = await getWorld(summary.id);
+      const warnings = await loadWorld(world.scene);
+      setCurrentWorldId(world.id);
+      setLastSaved(null);
+      setWorldsOpen(false);
+      if (warnings.length) alert('Opened, but some things are missing:\n\n' + warnings.join('\n'));
     } catch (err) {
       console.error(err);
       alert(err.message);
     }
   };
 
-  const handleOpenScene = async (file) => {
-    if (!engineRef.current) return;
+  // "Open a file…" in the dialog: a .world.json downloaded earlier. It's
+  // also saved into My worlds, so it shows up in the list from then on.
+  const handleOpenFile = async (file) => {
+    if (!engineRef.current || !okToReplace(`"${file.name}"`)) return;
+    let doc;
     try {
-      const doc = JSON.parse(await file.text());
+      doc = JSON.parse(await file.text());
+    } catch {
+      alert('That file is not a saved world.');
+      return;
+    }
+    try {
       const warnings = await loadWorld(doc);
+      setWorldsOpen(false);
+      try {
+        const world = await saveWorld({ scene: doc, source: 'file', thumbnail: await engineRef.current.captureThumbnail() });
+        setCurrentWorldId(world.id);
+        setLastSaved(new Date());
+      } catch (err) {
+        console.warn('Opened, but could not add it to My worlds:', err);
+        setCurrentWorldId(null);
+      }
       if (warnings.length) alert('Opened, but some things are missing:\n\n' + warnings.join('\n'));
     } catch (err) {
       console.error(err);
-      alert(err instanceof SyntaxError ? 'That file is not a saved world.' : err.message);
+      alert(err.message);
     }
   };
 
-  // Clears the world and the autosave. Use between study participants on a
-  // shared machine, so the next child starts fresh.
   const handleNewScene = () => {
     const engine = engineRef.current;
     if (!engine) return;
@@ -446,6 +635,8 @@ export function App() {
     if (!ok) return;
     engine.clearScene();
     engine.sceneMeta = { title: DEFAULT_TITLE, createdAt: new Date().toISOString() };
+    setCurrentWorldId(null); // the next Save adds a new world
+    setLastSaved(null);
     setSelection(null);
     setWorldTitle(DEFAULT_TITLE);
     setLighting({ ...engine.environmentState.lighting });
@@ -475,6 +666,7 @@ export function App() {
 
   const handleStartNew = () => {
     clearAutosave();
+    setCurrentWorldId(null);
     setRestoreOffer(null);
     autosaveReadyRef.current = true;
   };
@@ -503,19 +695,21 @@ export function App() {
         onDropAsset={handleDropAsset}
         onPlayerChange={handlePlayerChange}
       />
-      <AssetLibraryPanel onAddAsset={handleAddAsset} isImporting={isImporting} />
+      <AssetLibraryPanel onAddAsset={handleAddAsset} isImporting={isImporting} libraryVersion={libraryVersion} />
       <PromptPanel onCreated={handleGeneratedModel} disabled={isImporting || !!restoreOffer} />
       <ScenePanel
         title={worldTitle}
         onTitleChange={setWorldTitle}
         onNew={handleNewScene}
         onSave={handleSaveScene}
-        onOpen={handleOpenScene}
+        onOpen={() => setWorldsOpen(true)}
+        lastSaved={lastSaved}
         onViewInVR={() => setVrDialogOpen(true)}
         lastAutosave={lastAutosave}
         isBusy={isImporting || !!restoreOffer}
       />
       <CharacterControls onMoveInputChange={handleMoveInputChange} />
+      <GuidePanel open={guideOpen} onOpenChange={setGuideOpen} />
       {/* Right-hand panel: World / Things / Player as tabs, so only one set
           of controls shows at a time and nothing overlaps. */}
       <SidePanel
@@ -558,6 +752,8 @@ export function App() {
                 onDropToGround={handleDropToGround}
                 onFocus={handleFocus}
                 onDelete={handleDelete}
+                onSaveToLibrary={handleSaveToLibrary}
+                onMakeItMove={handleMakeItMove}
               />
             ) : (
               <SceneListPanel items={sceneItems} onSelect={handleSelectItem} onFocus={handleFocusItem} />
@@ -575,11 +771,21 @@ export function App() {
                 onSelectPlayer={handleSelectPlayer}
                 onExitPlayerMode={handleExitPlayerMode}
                 onChangeViewMode={handleChangeViewMode}
+                jumpHeight={jumpHeight}
+                onJumpHeightChange={setJumpHeight}
               />
             )
           }
         ]}
       />
+      {worldsOpen && (
+        <WorldsDialog
+          currentWorldId={currentWorldId}
+          onOpenWorld={handleOpenWorld}
+          onOpenFile={handleOpenFile}
+          onClose={() => setWorldsOpen(false)}
+        />
+      )}
       {vrDialogOpen && (
         <ViewInVRDialog
           getScene={() => engineRef.current.serializeScene({ title: worldTitle })}

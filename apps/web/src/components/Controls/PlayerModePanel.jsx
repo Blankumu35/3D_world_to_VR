@@ -1,4 +1,5 @@
 import React from 'react';
+import { JUMP_HEIGHT_MIN, JUMP_HEIGHT_MAX } from '../../playcanvas/AppManager';
 import {
   firstSectionStyle,
   sectionStyle,
@@ -9,7 +10,8 @@ import {
   chipActiveStyle,
   dangerButtonStyle,
   BORDER,
-  TEXT
+  TEXT,
+  MUTED
 } from '../Editor/panelStyles';
 
 const VIEW_MODES = [
@@ -25,7 +27,16 @@ const VIEW_MODES = [
  * stepCharacterMovement), choose how the camera relates to it, and step
  * back out of player mode at any time.
  */
-export function PlayerModePanel({ objects, playerEntityId, viewMode, onSelectPlayer, onExitPlayerMode, onChangeViewMode }) {
+export function PlayerModePanel({
+  objects,
+  playerEntityId,
+  viewMode,
+  onSelectPlayer,
+  onExitPlayerMode,
+  onChangeViewMode,
+  jumpHeight,
+  onJumpHeightChange
+}) {
   const activeObject = objects.find((o) => o.id === playerEntityId);
 
   if (objects.length === 0 && !playerEntityId) {
@@ -33,7 +44,7 @@ export function PlayerModePanel({ objects, playerEntityId, viewMode, onSelectPla
       <div style={firstSectionStyle}>
         <span style={sectionLabelStyle}>Be a character</span>
         <p style={{ ...hintStyle, marginTop: 0 }}>
-          Add an object from the library first. Then choose it here to walk around as it with W A S D.
+          Add an object from the library first. Then choose it here to walk around as it: W and S to walk, ← → to turn.
         </p>
       </div>
     );
@@ -62,7 +73,7 @@ export function PlayerModePanel({ objects, playerEntityId, viewMode, onSelectPla
                 </option>
               ))}
             </select>
-            <p style={hintStyle}>Then walk around as it with W A S D.</p>
+            <p style={hintStyle}>Then walk with W and S (or ↑ ↓), turn with ← →.</p>
           </>
         ) : (
           <p style={{ fontSize: '14px', color: TEXT, margin: 0 }}>
@@ -87,6 +98,29 @@ export function PlayerModePanel({ objects, playerEntityId, viewMode, onSelectPla
               ))}
             </div>
           </div>
+          {onJumpHeightChange && (
+            <div style={sectionStyle}>
+              <span style={sectionLabelStyle}>Jump height</span>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                step="1"
+                value={heightToSlider(jumpHeight)}
+                onChange={(e) => onJumpHeightChange(sliderToHeight(Number(e.target.value)))}
+                aria-label="Jump height"
+                aria-valuetext={`up to about ${formatMetres(jumpHeight)}`}
+                style={{ width: '100%' }}
+              />
+              <div style={{ ...rowStyle, justifyContent: 'space-between', fontSize: '11px', color: MUTED }}>
+                <span>Normal</span>
+                <span>Really high</span>
+              </div>
+              <p style={hintStyle}>
+                Up to about {formatMetres(jumpHeight)}. Tap <strong>Space</strong> for a small hop, hold it to jump all the way.
+              </p>
+            </div>
+          )}
           <div style={{ ...sectionStyle, paddingBottom: 0 }}>
             <button style={dangerButtonStyle} onClick={onExitPlayerMode}>
               Stop being the {activeObject?.name || 'object'}
@@ -107,3 +141,18 @@ const selectStyle = {
   background: '#FFF',
   color: TEXT
 };
+
+// The slider is 0..100; heights grow by the same ratio each step, so the
+// "normal" end has fine control and the top still reaches "really high".
+const ratio = JUMP_HEIGHT_MAX / JUMP_HEIGHT_MIN;
+function sliderToHeight(t) {
+  return JUMP_HEIGHT_MIN * Math.pow(ratio, t / 100);
+}
+function heightToSlider(h) {
+  const clamped = Math.min(JUMP_HEIGHT_MAX, Math.max(JUMP_HEIGHT_MIN, Number(h) || JUMP_HEIGHT_MIN));
+  return Math.round((Math.log(clamped / JUMP_HEIGHT_MIN) / Math.log(ratio)) * 100);
+}
+function formatMetres(h) {
+  const n = Number(h) || JUMP_HEIGHT_MIN;
+  return `${n < 2 ? n.toFixed(1) : Math.round(n)} m`;
+}

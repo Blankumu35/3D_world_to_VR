@@ -14,5 +14,6 @@ export const MESSAGES = {
   quota: "Today's free building time has run out. Ask a grown-up to switch to the other maker.",
   notConfigured: 'This maker is not set up yet. Ask a grown-up to add its key.',
   failed: 'Something went wrong while making it. Please try again.',
-  badImage: "That picture didn't work. Try a clear photo or drawing of one thing."
+  badImage: "That picture didn't work. Try a clear photo or drawing of one thing.",
+  notRiggable: "This one can't learn to move. Characters and animals with clear arms and legs work best."
 };

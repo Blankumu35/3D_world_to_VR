@@ -6,11 +6,18 @@ const IDLE_INPUT = {
   backward: false,
   left: false,
   right: false,
-  running: false
+  turnLeft: false,
+  turnRight: false,
+  running: false,
+  jump: false
 };
 
+// Inputs you type into. A focused slider, checkbox or button doesn't count,
+// so Space still jumps straight after you've used the Jump height slider.
+const TEXT_INPUT_TYPES = new Set(['text', 'search', 'url', 'email', 'number', 'password', 'tel', '']);
+
 /**
- * Tracks WASD/arrow-key + Shift state and reports it via onChange whenever
+ * Tracks WASD/arrow-key + Shift + Space state and reports it via onChange whenever
  * it actually changes (not on every OS key-repeat event). Ignores key events
  * while the user is typing in a text field, so e.g. pasting a model URL into
  * the asset library's upload box doesn't also start the camera walking.
@@ -23,7 +30,8 @@ export function useKeyboardMovement(onChange) {
   useEffect(() => {
     const isTypingTarget = (target) => {
       const tag = target?.tagName;
-      return tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable;
+      if (tag === 'INPUT') return TEXT_INPUT_TYPES.has((target.getAttribute('type') || '').toLowerCase());
+      return tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable;
     };
 
     const applyKey = (code, isDown) => {

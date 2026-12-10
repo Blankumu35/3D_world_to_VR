@@ -5,6 +5,10 @@
 //   /api/scenes    – publish a scene and fetch it by short code (route/publish.js)
 //   /api/generate  – text/picture-to-3D jobs (route/generate.js)
 //   /api/generated – the finished models (server/data/generated)
+//   /api/library   – models kept in the "My things" library (route/library.js)
+//   /api/uploads   – the kept model files (server/data/uploads)
+//   /api/guide     – the guide character people can type questions to (route/guide.js)
+//   /api/worlds    – saved worlds for "My worlds" (route/worlds.js, SQLite in server/data/worlds.db)
 //   everything else, in production – the built front end from /dist
 //
 // In development, Vite serves the front end and proxies /api here
@@ -27,7 +31,13 @@ try {
 
 import publishRouter from './route/publish.js';
 import generateRouter from './route/generate.js';
+import libraryRouter from './route/library.js';
+import guideRouter from './route/guide.js';
+import worldsRouter from './route/worlds.js';
+import { getWorldStore } from './worlds/store.js';
+import { validateScene } from '../shared/scene/validateScene.js';
 import { GENERATED_DIR } from './generate/storage.js';
+import { UPLOADS_DIR } from './library/storage.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -51,12 +61,22 @@ app.get('/api/health', (req, res) => {
 
 app.use('/api/scenes', publishRouter);
 app.use('/api/generate', generateRouter);
+app.use('/api/library', libraryRouter);
+app.use('/api/guide', guideRouter);
+app.use('/api/worlds', worldsRouter);
 
 // Generated models and their preview pictures. File names are random ids,
 // so the files never change and can be cached for good.
 app.use(
   '/api/generated',
   express.static(GENERATED_DIR, { immutable: true, maxAge: '365d', index: false, dotfiles: 'deny' })
+);
+
+// Models kept in the library. Like generated models, ids are random and
+// files never change, so they can be cached for good.
+app.use(
+  '/api/uploads',
+  express.static(UPLOADS_DIR, { immutable: true, maxAge: '365d', index: false, dotfiles: 'deny' })
 );
 
 // Unknown API paths get a JSON 404 rather than falling through to index.html.
@@ -88,4 +108,7 @@ app.use((err, req, res, next) => {
 
 app.listen(PORT, () => {
   console.log(`API listening on http://localhost:${PORT}`);
+  // Open the saved-worlds store now (and import published worlds), so the
+  // first Open world doesn't wait for it.
+  getWorldStore(validateScene).catch((err) => console.error('[worlds] Could not open the store:', err));
 });

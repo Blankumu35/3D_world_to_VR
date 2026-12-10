@@ -1,4 +1,14 @@
 import * as pc from 'playcanvas';
+import {
+  buildColumns,
+  collectTriangles,
+  shapeKey,
+  forEachSpanInCircle,
+  orientedCorners,
+  BOX_EDGES,
+  ENVIRONMENT_DETAIL
+} from './collisionShape.js';
+import { rasterize } from './heightColumns.js';
 import { validateScene } from '../../../../shared/scene/validateScene.js';
 import { migrateScene, CURRENT_SCENE_VERSION } from '../../../../shared/scene/migrate.js';
 
@@ -151,6 +161,30 @@ export const GRID_SIZE = 1;
  */
 export const CHARACTER_RADIUS = 0.4;
 
+// Jumping (world units are metres). The Player tab's "Jump height" slider
+// picks a maximum between JUMP_HEIGHT_MIN ("normal") and JUMP_HEIGHT_MAX
+// ("really high"). A tap reaches JUMP_TAP_SHARE of it (at least
+// JUMP_TAP_MIN); holding the key reaches all of it.
+export const JUMP_HEIGHT_MIN = 1;
+export const JUMP_HEIGHT_MAX = 8;
+export const DEFAULT_JUMP_HEIGHT = 1;
+const JUMP_TAP_SHARE = 0.25;
+const JUMP_TAP_MIN = 0.3;
+const GRAVITY = 25; // m/s²; stronger than real (9.8) so jumps feel snappy, not floaty
+// Walking backwards (S / ↓) is slower than forwards, as people and animals
+// are, and Shift doesn't make it a run. The walk clip plays in reverse at
+// the same fraction of its speed, so the feet keep pace with the ground.
+const BACKWARD_SPEED = 0.55;
+// Characters walk up ledges up to a quarter of their own height without
+// jumping (a kerb for a person), at most STEP_HEIGHT, and fall off edges
+// higher than that. Anything taller is a wall unless they jump onto it.
+const STEP_HEIGHT = 0.3;
+const STEP_SHARE = 0.25;
+// The flat ground everything stands on.
+const FLOOR_Y = 0;
+// Height of the free-look viewpoint's eye above its "feet".
+const VIEWPOINT_EYE_HEIGHT = 1.6;
+
 const SELECTION_COLOR = new pc.Color(1, 0.78, 0.2);
 const RAY_COLOR_OK = new pc.Color(0.35, 0.8, 1);
 const RAY_COLOR_BAD = new pc.Color(1, 0.35, 0.35);
@@ -186,6 +220,8 @@ export class AppManager {
      *   name: string,
      *   type: 'object' | 'environment',
      *   assetRef: { source: string, id: string } | null, // null = can't be saved
+     *   localSource: File | Blob | string | null, // only while assetRef is null
+     *   animation: { names, idle, walk, run, current } | null, // rigged models only
      *   interactable: { label: string, action: object } | null
      * }>}
      */
@@ -227,8 +263,25 @@ export class AppManager {
       backward: false,
       left: false,
       right: false,
-      running: false
+      running: false,
+      turnLeft: false, // ← arrow
+      turnRight: false, // → arrow
+      jump: false // Space
     };
+    // Current ground velocity (world units/s). Input sets a target and this
+    // eases towards it, so starts, stops and changes of direction are smooth.
+    this.moveVelocity = new pc.Vec3();
+    // Jumping: a press starts a jump at full strength (reaching jumpHeight);
+    // letting go early cuts it short, so a tap is a small hop and holding
+    // goes all the way up. See stepJump().
+    this.jumpHeight = DEFAULT_JUMP_HEIGHT;
+    this.jumpRequested = false;
+    // Up-and-down state of whoever is walking (see stepVertical):
+    // { mover, vy, airborne, cut, takeoff } — takeoff = feet height when it left the ground.
+    this.vertical = null;
+    this.padJumpWasDown = false;
+    this.turnSpeed = 150; // degrees per second, for ← / →
+    this.stepHeight = STEP_HEIGHT; // set per frame from the walker's height
 
     this.pointer = {
       down: false,
@@ -375,6 +428,7 @@ export class AppManager {
     this.updateHandler = (dt) => {
       this.updateXR();
       this.stepCharacterMovement(dt);
+      this.updateAnimations();
       this.drawSelectionOutline();
       this.updateInteractionPrompt();
       // Keeps the skybox "infinitely far away" by re-centring it on the
@@ -418,8 +472,14 @@ export class AppManager {
       const pos = playerRecord.entity.getPosition();
       const cx = box ? box.center.x : pos.x;
       const cz = box ? box.center.z : pos.z;
-      const base = box ? box.center.y - box.halfExtents.y : pos.y;
+      let base = box ? box.center.y - box.halfExtents.y : pos.y;
       const height = box ? box.halfExtents.y * 2 : 1.6;
+      // In third person the camera rises only half as much as a jump, so
+      // you can see the character leave the ground.
+      const v = this.vertical;
+      if (this.playerView === 'third-person' && v?.airborne && v.mover === this.activePlayerId) {
+        base -= (base - v.takeoff) * 0.5;
+      }
 
       if (this.playerView === 'first-person') {
         // Eye near the top of the object, looking out through it.
@@ -434,7 +494,9 @@ export class AppManager {
       // orbit.dist, so the scroll-wheel zoom still works as "follow
       // distance".
       const targetY = base + height * 0.5;
-      const d = this.orbit.dist;
+      // Pulled in closer when a wall, ceiling or object is between the
+      // character and the camera, so it never ends up outside the room.
+      const d = this.clearCameraDistance(cx, targetY, cz, dir, this.orbit.dist);
       this.camera.setPosition(cx + d * dir.x, targetY + d * dir.y, cz + d * dir.z);
       this.camera.lookAt(cx, targetY, cz);
       return;
@@ -816,14 +878,15 @@ export class AppManager {
   /**
    * Everything in the world, in the order it was added, for the "Things"
    * list: [{ id, name, type, source, isPlayer, interactable }]. `source`
-   * is 'builtin' | 'generated' | 'upload' ('upload' = can't be saved yet).
+   * is 'builtin' | 'generated' | 'upload' (kept in "My things") | 'local'
+   * (added from this computer without keeping it, so it can't be saved).
    */
   listSceneItems() {
     return Array.from(this.entities.entries()).map(([id, r]) => ({
       id,
       name: r.name || id,
       type: r.type === 'environment' ? 'environment' : 'object',
-      source: r.assetRef?.source || 'upload',
+      source: r.assetRef?.source || 'local',
       isPlayer: id === this.activePlayerId,
       interactable: !!r.interactable
     }));
@@ -860,6 +923,11 @@ export class AppManager {
   setActivePlayer(assetId) {
     if (!this.entities.has(assetId)) return false;
     this.activePlayerId = assetId;
+    // Start with the camera behind it, looking the way it faces, so W goes
+    // "into" the screen.
+    this.orbit.yaw = this.entities.get(assetId).rotation[1] + 180;
+    this.vertical = null;
+    this.standPlayerOnSurface(assetId);
     this.onPlayerChange?.(this.activePlayerId);
     this.updateCamera();
     this.emitEntitiesChange();
@@ -896,7 +964,76 @@ export class AppManager {
    * cheap object writes, no per-frame cost until stepCharacterMovement runs.
    */
   setMoveInput(partial) {
+    // A press is remembered until the next frame uses it, so even a tap
+    // shorter than one frame still jumps.
+    if (partial.jump && !this.moveInput.jump) {
+      this.jumpRequested = true;
+    }
     Object.assign(this.moveInput, partial);
+  }
+
+  /** Maximum jump height in metres (clamped to the slider's range). */
+  setJumpHeight(metres) {
+    const h = Number(metres);
+    if (Number.isFinite(h)) this.jumpHeight = pc.math.clamp(h, JUMP_HEIGHT_MIN, JUMP_HEIGHT_MAX);
+  }
+
+  /** True while the player (or the free-look viewpoint) is in the air. */
+  isJumping() {
+    return !!this.vertical?.airborne;
+  }
+
+  /**
+   * The first connected standard gamepad: left stick (with a dead zone so a
+   * resting stick doesn't drift), A to jump, left-stick click or a full push
+   * to run. Null if there's none.
+   */
+  readGamepad() {
+    const pads = typeof navigator !== 'undefined' && navigator.getGamepads ? navigator.getGamepads() : [];
+    const pad = Array.from(pads || []).find((g) => g && g.connected && g.mapping === 'standard');
+    if (!pad) return null;
+    const dead = 0.15;
+    let x = pad.axes[0] || 0;
+    let y = pad.axes[1] || 0;
+    const m = Math.hypot(x, y);
+    if (m < dead) {
+      x = 0;
+      y = 0;
+    } else {
+      const scale = Math.min(1, (m - dead) / (1 - dead)) / m;
+      x *= scale;
+      y *= scale;
+    }
+    return { x, z: -y, run: !!pad.buttons[10]?.pressed || m > 0.95, jump: !!pad.buttons[0]?.pressed };
+  }
+
+  /**
+   * Keyboard and gamepad combined: z = forward/back and x = step sideways
+   * (length 0..1, so a half-pushed gamepad stick walks slowly), and
+   * turn = -1..1 (← / → or the stick sideways; > 0 turns right).
+   */
+  readMoveInput() {
+    const i = this.moveInput;
+    let x = (i.right ? 1 : 0) - (i.left ? 1 : 0); // A/D: step sideways
+    let z = (i.forward ? 1 : 0) - (i.backward ? 1 : 0);
+    let turn = (i.turnRight ? 1 : 0) - (i.turnLeft ? 1 : 0);
+    let running = i.running;
+    let jumpHeld = i.jump;
+    const pad = this.readGamepad();
+    if (pad) {
+      turn += pad.x; // left stick sideways turns, like ←/→
+      z += pad.z;
+      running = running || pad.run;
+      jumpHeld = jumpHeld || pad.jump;
+      if (pad.jump && !this.padJumpWasDown) this.jumpRequested = true;
+      this.padJumpWasDown = pad.jump;
+    }
+    const len = Math.hypot(x, z);
+    if (len > 1) {
+      x /= len;
+      z /= len;
+    }
+    return { x, z, turn: pc.math.clamp(turn, -1, 1), running, jumpHeld };
   }
 
   /**
@@ -915,55 +1052,157 @@ export class AppManager {
    */
   stepCharacterMovement(dt) {
     if (this.isInVR()) return; // VR moves by teleport instead
-    const input = this.moveInput;
-    const isMoving = input.forward || input.backward || input.left || input.right;
-    if (!isMoving) return;
+    dt = Math.min(dt, 0.05); // a long frame (tab switch) mustn't fling the character
 
-    const yaw = this.orbit.yaw * pc.math.DEG_TO_RAD;
-    // Same yaw convention as updateCamera()'s `dir`, but with pitch fixed at
-    // 0 (horizontal-only). `dir` there points from the look-at point back to
-    // the camera, so the direction you're actually facing is its negation.
-    const facing = new pc.Vec3(-Math.sin(yaw), 0, -Math.cos(yaw));
-    // Right-hand "right" vector for a Y-up world: cross(facing, up).
-    const right = new pc.Vec3(-facing.z, 0, facing.x);
-
-    const move = new pc.Vec3();
-    if (input.forward) move.add(facing);
-    if (input.backward) move.sub(facing);
-    if (input.right) move.add(right);
-    if (input.left) move.sub(right);
-
-    if (move.lengthSq() === 0) return;
-
-    const speed = input.running ? this.runSpeed : this.walkSpeed;
-    move.normalize().mulScalar(speed * dt);
-
+    const input = this.readMoveInput();
     const playerRecord = this.activePlayerId && this.entities.get(this.activePlayerId);
-    if (playerRecord) {
-      // An active player is driven directly, keeping its current height
-      // (no flying/sinking) — camera-relative movement either way, same
-      // feel as free-look walking. resolveMove stops it short of (or slides
-      // it along) any other placed object instead of passing through —
-      // excludeId is itself, so it never collides with its own box.
-      const p = playerRecord.entity.getPosition();
-      const next = this.resolveMove(p.x, p.z, move, this.activePlayerId);
-      playerRecord.entity.setPosition(next.x, p.y, next.z);
-      this.emitTransform(this.activePlayerId);
-      this.updateCamera(); // re-centre the chase/first-person camera
-      return;
+
+    // Turning (← / →): the player turns on the spot, and the camera turns
+    // with it so it stays behind (or, in first person, keeps looking the way
+    // it faces). With no player, ← / → turn the view. Turning right lowers
+    // the yaw in both conventions used here.
+    // Reversing steers like a car: with S held, → swings the back of the
+    // player to the right (so its front turns left), and ← the other way.
+    const reversing = playerRecord && input.z < -0.05;
+    const turnDeg = input.turn * this.turnSpeed * dt * (reversing ? -1 : 1);
+    if (turnDeg) {
+      if (playerRecord) {
+        const [rx, ry, rz] = playerRecord.rotation;
+        this.setEntityRotation(this.activePlayerId, [rx, ry - turnDeg, rz]);
+      }
+      if (playerRecord || this.insideTarget) this.orbit.yaw -= turnDeg;
     }
 
-    if (!this.insideTarget) {
+    // Which way is "forward": the player's own facing (glTF models face +Z,
+    // turned by its Y rotation), or the camera's when there's no player.
+    let forward;
+    if (playerRecord) {
+      const ry = playerRecord.rotation[1] * pc.math.DEG_TO_RAD;
+      forward = new pc.Vec3(Math.sin(ry), 0, Math.cos(ry));
+    } else {
+      const yaw = this.orbit.yaw * pc.math.DEG_TO_RAD;
+      forward = new pc.Vec3(-Math.sin(yaw), 0, -Math.cos(yaw));
+    }
+    // Right-hand "right" vector for a Y-up world: cross(forward, up).
+    const right = new pc.Vec3(-forward.z, 0, forward.x);
+
+    // Wanted velocity, scaled by how far the stick is pushed. Backing up is
+    // slower (BACKWARD_SPEED) and never a run.
+    const speed = input.running ? this.runSpeed : this.walkSpeed;
+    const along = input.z * (input.z >= 0 ? speed : this.walkSpeed * BACKWARD_SPEED);
+    const side = input.x * speed;
+    const want = new pc.Vec3(right.x * side + forward.x * along, 0, right.z * side + forward.z * along);
+    // Ease towards it: about 0.1 s to get going, a little longer to stop.
+    const k = 1 - Math.exp(-(want.lengthSq() > 0 ? 12 : 9) * dt);
+    this.moveVelocity.x += (want.x - this.moveVelocity.x) * k;
+    this.moveVelocity.z += (want.z - this.moveVelocity.z) * k;
+    if (want.lengthSq() === 0 && this.moveVelocity.lengthSq() < 0.0004) this.moveVelocity.set(0, 0, 0);
+    const moving = this.moveVelocity.lengthSq() > 1e-6;
+
+    // Nothing to move, turn or jump: leave the camera alone.
+    if (!moving && !turnDeg && !this.jumpRequested && !this.vertical?.airborne) return;
+
+    if (!playerRecord && !this.insideTarget) {
+      // Turning or jumping alone in the orbit view does nothing (there's
+      // nobody to move); walking switches to "standing" where the camera is.
+      if (!moving) {
+        this.jumpRequested = false;
+        return;
+      }
       const p = this.camera.getPosition();
       this.insideTarget = new pc.Vec3(p.x, p.y, p.z);
     }
-    // No entity to exclude here — the free-look "standing" viewpoint isn't
-    // one of the placed objects, so it's tested against all of them.
-    const next = this.resolveMove(this.insideTarget.x, this.insideTarget.z, move, null);
-    this.insideTarget.x = next.x;
-    this.insideTarget.z = next.z;
+
+    const mover = playerRecord ? this.activePlayerId : 'viewpoint';
+    const excludeId = playerRecord ? this.activePlayerId : null;
+    const pos = playerRecord ? playerRecord.entity.getPosition().clone() : this.insideTarget.clone();
+    // Where its feet are and how tall it is: the player's own model, or a
+    // person-height viewpoint.
+    const body = playerRecord ? this.playerBody(playerRecord) : { feetOffset: VIEWPOINT_EYE_HEIGHT, height: VIEWPOINT_EYE_HEIGHT };
+    let feet = pos.y - body.feetOffset;
+    this.stepHeight = Math.min(STEP_HEIGHT, body.height * STEP_SHARE);
+
+    // Placed below an environment's raised floor (or under an object)?
+    // Climb out onto its top rather than being stuck inside it.
+    if (!this.vertical?.airborne) {
+      const top = this.embeddedTop(pos.x, pos.z, feet, body.height, excludeId);
+      if (top !== null) feet = top;
+    }
+
+    // Horizontal: blocked only by the parts of other objects at its height
+    // (their real shape, see collisionShape.js), so it can walk under
+    // nothing and over low things, and jump past or onto anything.
+    if (moving) {
+      const step = this.moveVelocity.clone().mulScalar(dt);
+      const next = this.resolveMove(pos.x, pos.z, step, excludeId, feet, feet + body.height);
+      pos.x = next.x;
+      pos.z = next.z;
+    }
+
+    // Vertical: jumping, standing on tops, stepping up small ledges and
+    // falling off edges.
+    const ground = this.groundBelow(pos.x, pos.z, feet, excludeId);
+    const ceiling = this.ceilingAbove(pos.x, pos.z, feet + body.height, excludeId);
+    pos.y = this.stepVertical(mover, feet, ground, input.jumpHeld, dt, ceiling - body.height) + body.feetOffset;
+
+    if (playerRecord) {
+      playerRecord.entity.setPosition(pos.x, pos.y, pos.z);
+      if (Math.hypot(this.moveVelocity.x, this.moveVelocity.z) > 0.3) this.playerMovedAt = performance.now();
+      this.emitTransform(this.activePlayerId);
+    } else {
+      this.insideTarget.set(pos.x, pos.y, pos.z);
+    }
     this.updateCamera();
   }
+
+  /**
+   * One frame of up-and-down movement for `mover` (the player's id, or
+   * 'viewpoint'), given its feet height and the ground under it (the floor,
+   * or the top of whatever it's over). A jump press launches at the speed
+   * that reaches jumpHeight; releasing while still rising fast cuts the
+   * speed to what reaches the tap height, so the longer the key is held, the
+   * higher it goes. It lands on whatever top it comes down on, and stops
+   * rising where its head would go through a ceiling (maxFeet). Returns the
+   * new feet height.
+   */
+  stepVertical(mover, feet, ground, held, dt, maxFeet = Infinity) {
+    let v = this.vertical;
+    if (!v || v.mover !== mover) v = this.vertical = { mover, vy: 0, airborne: false, cut: true, takeoff: feet };
+
+    if (this.jumpRequested) {
+      this.jumpRequested = false;
+      if (!v.airborne) {
+        Object.assign(v, { airborne: true, vy: Math.sqrt(2 * GRAVITY * this.jumpHeight), cut: false, takeoff: feet });
+      }
+    }
+
+    if (!v.airborne) {
+      // Walking: follow the ground up small steps; drop off anything higher.
+      if (feet - ground <= this.stepHeight) return ground;
+      Object.assign(v, { airborne: true, vy: 0, cut: true, takeoff: feet });
+    }
+
+    if (!held && !v.cut) {
+      v.cut = true;
+      const tapHeight = Math.min(this.jumpHeight, Math.max(JUMP_TAP_MIN, this.jumpHeight * JUMP_TAP_SHARE));
+      v.vy = Math.min(v.vy, Math.sqrt(2 * GRAVITY * tapHeight));
+    }
+    // Exact motion under constant gravity, so the height reached doesn't
+    // depend on the frame rate (a slow laptop jumps as high as a fast one).
+    let next = feet + v.vy * dt - 0.5 * GRAVITY * dt * dt;
+    v.vy -= GRAVITY * dt;
+    if (next > maxFeet && v.vy > 0) {
+      // Bumped its head on a ceiling: stop rising.
+      next = Math.max(feet, maxFeet);
+      v.vy = 0;
+    }
+    if (next <= ground && v.vy <= 0) {
+      Object.assign(v, { airborne: false, vy: 0 }); // landed (on the floor or on top of something)
+      return ground;
+    }
+    return next;
+  }
+
 
   // ------------------------------------------------------------------
   // Collision (lightweight, horizontal-only — no physics engine)
@@ -1016,14 +1255,190 @@ export class AppManager {
    * along it instead of just stopping dead — and falls back to staying put
    * if even that's blocked (e.g. wedged in a corner).
    */
-  resolveMove(fromX, fromZ, move, excludeId) {
-    const tryPos = (x, z) =>
-      this.isPositionBlocked(x, z, excludeId) ? null : { x, z };
+  resolveMove(fromX, fromZ, move, excludeId, feet = null, head = null) {
+    // With a height range, use the shape-fitted test; without (VR teleport),
+    // the simple footprint boxes.
+    const blocked = (x, z) =>
+      feet === null ? this.isPositionBlocked(x, z, excludeId) : this.isBlockedAt(x, z, feet, head, excludeId);
+    // Already inside something (dropped into a wall)? Let it walk out.
+    if (feet !== null && blocked(fromX, fromZ)) return { x: fromX + move.x, z: fromZ + move.z };
+    const tryPos = (x, z) => (blocked(x, z) ? null : { x, z });
     return (
       tryPos(fromX + move.x, fromZ + move.z) ||
       tryPos(fromX + move.x, fromZ) ||
       tryPos(fromX, fromZ + move.z) || { x: fromX, z: fromZ }
     );
+  }
+
+  // ------------------------------------------------------------------
+  // Shape-fitted collision (see collisionShape.js)
+  // ------------------------------------------------------------------
+
+  /** An object's height columns, rebuilt only after it's turned or resized. */
+  getCollisionShape(record) {
+    const key = shapeKey(record);
+    if (record.collision?.key === key) return record.collision.cols;
+    if (record.type === 'environment') {
+      // Environments are big (a city is ~700k triangles), so their columns
+      // are built in a worker. Until they're ready, they have no collision.
+      this.buildEnvironmentShape(record, key);
+      return null;
+    }
+    record.collision = { key, cols: buildColumns(record.entity) };
+    return record.collision.cols;
+  }
+
+  /** Starts building an environment's height columns off the main thread. */
+  buildEnvironmentShape(record, key) {
+    record.collision = { key, cols: null };
+    const input = collectTriangles(record.entity);
+    if (!input) return;
+    const done = (cols) => {
+      if (record.collision?.key === key) record.collision.cols = cols;
+    };
+    try {
+      this.collisionWorker ||= this.createCollisionWorker();
+    } catch {
+      this.collisionWorker = null;
+    }
+    if (!this.collisionWorker) {
+      done(rasterize(input, ENVIRONMENT_DETAIL)); // no workers: build here
+      return;
+    }
+    const id = (this.collisionJobId = (this.collisionJobId || 0) + 1);
+    this.collisionJobs.set(id, done);
+    this.collisionWorker.postMessage({ id, input, detail: ENVIRONMENT_DETAIL }, [input.tris.buffer, input.boxes.buffer]);
+  }
+
+  createCollisionWorker() {
+    const worker = new Worker(new URL('./collisionWorker.js', import.meta.url), { type: 'module' });
+    this.collisionJobs = new Map();
+    worker.onmessage = (e) => {
+      const { id, cols, error } = e.data;
+      const done = this.collisionJobs.get(id);
+      this.collisionJobs.delete(id);
+      if (error) console.warn('Could not build environment collision:', error);
+      else done?.(cols);
+    };
+    return worker;
+  }
+
+  /**
+   * Calls visit(bottom, top) in world heights for every column of every
+   * other object that a circle of radius r (default: the character's) at
+   * (x, z) touches.
+   */
+  forEachColumnNear(x, z, excludeId, visit, r = this.characterRadius) {
+    this.entities.forEach((record, id) => {
+      if (id === excludeId) return;
+      if (record.type !== 'environment') {
+        // Quick skip for objects nowhere near (environments are everywhere).
+        const box = this.getWorldAabb(record.entity);
+        if (!box) return;
+        if (Math.abs(x - box.center.x) > box.halfExtents.x + r || Math.abs(z - box.center.z) > box.halfExtents.z + r) return;
+      }
+      const cols = this.getCollisionShape(record);
+      if (!cols) return;
+      const o = record.entity.getPosition();
+      forEachSpanInCircle(cols, x - o.x, z - o.z, r, (lo, hi) => visit(o.y + lo, o.y + hi));
+    });
+  }
+
+  /**
+   * The lowest underside of anything above `head` at (x, z), or Infinity:
+   * jumping stops there instead of going through a ceiling.
+   */
+  ceilingAbove(x, z, head, excludeId) {
+    let ceiling = Infinity;
+    this.forEachColumnNear(x, z, excludeId, (bottom) => {
+      if (bottom >= head - 0.05 && bottom < ceiling) ceiling = bottom;
+    }, this.characterRadius * 0.35);
+    return ceiling;
+  }
+
+  /**
+   * If the character is buried in something no taller than itself (placed
+   * under a city street or a raised classroom floor, or an object was put on
+   * top of it), the top to climb out onto; else null. Taller things (walls)
+   * don't count: those it can walk out of.
+   */
+  embeddedTop(x, z, feet, height, excludeId) {
+    let top = null;
+    this.forEachColumnNear(x, z, excludeId, (bottom, spanTop) => {
+      if (bottom < feet + height && spanTop > feet + this.stepHeight && spanTop <= feet + height) {
+        if (top === null || spanTop > top) top = spanTop;
+      }
+    }, this.characterRadius * 0.35);
+    return top;
+  }
+
+  /** Lifts the player out of anything it was placed inside (see embeddedTop). */
+  standPlayerOnSurface(assetId) {
+    const record = this.entities.get(assetId);
+    if (!record) return;
+    const body = this.playerBody(record);
+    const p = record.entity.getPosition();
+    this.stepHeight = Math.min(STEP_HEIGHT, body.height * STEP_SHARE);
+    const top = this.embeddedTop(p.x, p.z, p.y - body.feetOffset, body.height, assetId);
+    if (top !== null) {
+      record.entity.setPosition(p.x, top + body.feetOffset, p.z);
+      this.emitTransform(assetId);
+    }
+  }
+
+  /**
+   * The highest top at (x, z) no higher than maxY: the floor of an
+   * environment, a desk, a roof... or FLOOR_Y if there's nothing.
+   */
+  surfaceBelow(x, z, maxY, excludeId = null) {
+    let y = FLOOR_Y;
+    this.forEachColumnNear(x, z, excludeId, (bottom, top) => {
+      if (top <= maxY && top > y) y = top;
+    }, 0.05);
+    return y;
+  }
+
+  /** True if something at (x, z) is in the way of a body from `feet` to `head`. */
+  isBlockedAt(x, z, feet, head, excludeId) {
+    let blocked = false;
+    this.forEachColumnNear(x, z, excludeId, (bottom, top) => {
+      if (top > feet + this.stepHeight && bottom < head) blocked = true;
+    });
+    return blocked;
+  }
+
+  /**
+   * The highest top at (x, z) that feet at this height can stand on (or the
+   * floor). Only the middle of the character counts: if its whole footprint
+   * did, its front edge would lift it a little at a time up a sloped side
+   * (a car's nose) like a ramp. The full footprint still blocks (see
+   * isBlockedAt), so anything rising more than stepHeight within it is a
+   * wall, while a low kerb is stepped onto.
+   */
+  groundBelow(x, z, feet, excludeId) {
+    let ground = FLOOR_Y;
+    this.forEachColumnNear(x, z, excludeId, (bottom, top) => {
+      if (top <= feet + this.stepHeight && top > ground) ground = top;
+    }, this.characterRadius * 0.35);
+    return ground;
+  }
+
+  /**
+   * The player's feet (entity y minus feetOffset) and height, measured from
+   * its model once and again only after it's resized or tilted, so an
+   * animated model's moving legs don't make it bob up and down.
+   */
+  playerBody(record) {
+    const [rx, , rz] = record.rotation;
+    const key = `${record.scaleLevel}|${record.baseScale}|${rx.toFixed(1)}|${rz.toFixed(1)}`;
+    if (record.body?.key !== key) {
+      const box = this.getWorldAabb(record.entity);
+      const y = record.entity.getPosition().y;
+      record.body = box
+        ? { key, feetOffset: y - (box.center.y - box.halfExtents.y), height: Math.max(0.2, box.halfExtents.y * 2) }
+        : { key, feetOffset: 0, height: 1.6 };
+    }
+    return record.body;
   }
 
   /**
@@ -1303,15 +1718,44 @@ export class AppManager {
   }
 
   getWorldAabb(entity) {
-    const renders = entity.findComponents('render');
+    // Big paper-thin sheets (a ground plane or shadow card shipped with the
+    // model) are left out, so the box fits what you can see: they'd make a
+    // car's box several times its size, and its import size much too small.
+    const sheets = this.groundSheets(entity);
     let box = null;
-    renders.forEach((render) => {
+    entity.findComponents('render').forEach((render) => {
       render.meshInstances.forEach((mi) => {
+        if (sheets?.has(mi)) return;
         if (!box) box = mi.aabb.clone();
         else box.add(mi.aabb);
       });
     });
     return box;
+  }
+
+  /**
+   * The parts of a model that are big flat sheets: under 1% as thick as the
+   * whole model is large, and at least half as wide. Null if there are none,
+   * or if the whole model is one (a rug or a flat sign stays as it is).
+   */
+  groundSheets(entity) {
+    const parts = [];
+    entity.findComponents('render').forEach((render) => render.meshInstances.forEach((mi) => parts.push(mi)));
+    if (parts.length < 2) return null;
+    let all = null;
+    parts.forEach((mi) => {
+      if (!all) all = mi.aabb.clone();
+      else all.add(mi.aabb);
+    });
+    const size = 2 * Math.max(all.halfExtents.x, all.halfExtents.y, all.halfExtents.z);
+    const sheets = new Set(
+      parts.filter((mi) => {
+        const h = mi.aabb.halfExtents;
+        const ext = [h.x, h.y, h.z].sort((a, b) => a - b);
+        return ext[0] * 2 < size * 0.01 && ext[2] * 2 >= size * 0.5;
+      })
+    );
+    return sheets.size && sheets.size < parts.length ? sheets : null;
   }
 
   /**
@@ -1345,9 +1789,20 @@ export class AppManager {
     if (!this.selectedId || !this.app) return;
     const record = this.entities.get(this.selectedId);
     if (!record) return;
+
+    // A box that turns with the object and hugs its own shape; animated
+    // models fall back to the world-aligned box around their current pose.
+    const sheets = this.groundSheets(record.entity);
+    const corners = orientedCorners(record.entity, sheets ? (mi) => sheets.has(mi) : null);
+    if (corners) {
+      const positions = [];
+      for (const [a, b] of BOX_EDGES) positions.push(corners[a], corners[b]);
+      this.app.drawLines(positions, SELECTION_COLOR, true);
+      return;
+    }
+
     const box = this.getWorldAabb(record.entity);
     if (!box) return;
-
     // app.drawWireAlignedBox was removed in PlayCanvas 2.x; the scene's
     // immediate renderer still has it.
     const scene = this.app.scene;
@@ -1383,7 +1838,12 @@ export class AppManager {
       worldScale: record.baseScale * levelToFactor(record.scaleLevel),
       // Label only; the UI just needs to know whether this selection
       // currently has an interaction and what it's called.
-      interactable: record.interactable ? { label: record.interactable.label } : null
+      interactable: record.interactable ? { label: record.interactable.label } : null,
+      // Where the model came from ('builtin' | 'generated' | 'upload' |
+      // 'local') and whether it moves, for "Make it move" in TransformPanel.
+      source: record.assetRef?.source || 'local',
+      assetId: record.assetRef?.id || null,
+      animated: !!record.animation
     };
   }
 
@@ -1448,6 +1908,135 @@ export class AppManager {
     return true;
   }
 
+  /**
+   * What "Save to My things" needs for a placed object: its name and type,
+   * the model (assetRef if it's already stored, else localSource) and a
+   * preset with its current size and turn. Position isn't kept: a saved
+   * thing goes wherever it's dropped next time.
+   */
+  getSaveInfo(assetId) {
+    const record = this.entities.get(assetId);
+    if (!record) return null;
+    return {
+      name: record.name || assetId,
+      type: record.type === 'environment' ? 'environment' : 'object',
+      assetRef: record.assetRef ? { ...record.assetRef } : null,
+      localSource: record.localSource || null,
+      preset: {
+        baseScale: record.baseScale,
+        scaleLevel: record.scaleLevel,
+        rotation: [...record.rotation]
+      }
+    };
+  }
+
+  /**
+   * Gives an unsaved object the ref of its newly stored model, so the
+   * world it's in can now be saved and published with it.
+   */
+  setAssetRef(assetId, assetRef) {
+    const record = this.entities.get(assetId);
+    if (!record) return false;
+    record.assetRef = assetRef ? { ...assetRef } : null;
+    if (record.assetRef) record.localSource = null;
+    this.emitEntitiesChange();
+    return true;
+  }
+
+  /**
+   * Re-applies a saved size and turn (see getSaveInfo) to a just-added
+   * object, then sets it back on the ground and out of other objects.
+   */
+  applyPreset(assetId, preset) {
+    const record = this.entities.get(assetId);
+    if (!record || !preset) return false;
+    if (Number.isFinite(preset.baseScale) && preset.baseScale > 0) record.baseScale = preset.baseScale;
+    this.setEntityRotation(assetId, preset.rotation || [0, 0, 0]);
+    this.setEntityScaleLevel(assetId, Number(preset.scaleLevel) || 0);
+    if (record.type !== 'environment') {
+      this.dropToGround(assetId);
+      this.resolveObjectOverlap(assetId);
+    }
+    this.emitTransform(assetId);
+    return true;
+  }
+
+  // ------------------------------------------------------------------
+  // Animation
+  //
+  // A model with animation clips gets an anim component with one state per
+  // clip. Clips are matched by name: "idle" (or Survey/Stand/Wait, else the
+  // first clip) plays when standing still, "walk" and "run" while the object
+  // is the active player and moving. Tripo's retarget presets are named
+  // idle/walk/run; Mixamo exports and other rigs usually follow the same
+  // words.
+  // ------------------------------------------------------------------
+
+  /** @returns {{ names: string[], idle, walk, run, jump, walkBack, current }|null} */
+  setupAnimations(entity, animAssets) {
+    const tracks = animAssets.map((a) => a?.resource).filter(Boolean);
+    if (!tracks.length) return null;
+    entity.addComponent('anim', { activate: true });
+    const names = [];
+    const trackByName = new Map();
+    tracks.forEach((track, i) => {
+      let name = track.name || `Clip ${i + 1}`;
+      if (names.includes(name)) name = `${name} ${i + 1}`;
+      entity.anim.assignAnimation(name, track);
+      names.push(name);
+      trackByName.set(name, track);
+    });
+    const find = (re) => names.find((n) => re.test(n)) || null;
+    const walk = find(/walk/i);
+    const anim = {
+      names,
+      idle: find(/idle|survey|stand|breath|wait/i) || names[0],
+      walk,
+      run: find(/run|jog|sprint/i) || walk,
+      jump: find(/jump/i),
+      walkBack: null, // the walk clip played in reverse, for backing up
+      current: null
+    };
+    if (walk) {
+      anim.walkBack = `${walk} (backwards)`;
+      entity.anim.assignAnimation(anim.walkBack, trackByName.get(walk), undefined, -BACKWARD_SPEED);
+    }
+    this.playClip(entity, anim, anim.idle);
+    return anim;
+  }
+
+  playClip(entity, anim, name) {
+    if (!name || anim.current === name || !entity.anim?.baseLayer) return;
+    entity.anim.baseLayer.transition(name, anim.current ? 0.2 : 0);
+    anim.current = name;
+  }
+
+  /**
+   * Per frame, for the player: jump clip in the air (if the model has one),
+   * the reversed walk when backing up, run or walk by ground speed going
+   * forwards (or sideways), idle otherwise. Everything else idles.
+   */
+  updateAnimations() {
+    const moving = this.playerMovedAt && performance.now() - this.playerMovedAt < 150;
+    const v = this.moveVelocity;
+    const groundSpeed = Math.hypot(v.x, v.z);
+    const fast = groundSpeed > (this.walkSpeed + this.runSpeed) / 2;
+    this.entities.forEach((record, id) => {
+      const anim = record.animation;
+      if (!anim) return;
+      let want = anim.idle;
+      if (id === this.activePlayerId) {
+        const ry = record.rotation[1] * pc.math.DEG_TO_RAD;
+        const backing = groundSpeed > 0 && Math.sin(ry) * v.x + Math.cos(ry) * v.z < -0.3 * groundSpeed;
+        if (this.vertical?.airborne && this.vertical.mover === id && anim.jump) want = anim.jump;
+        else if (moving && backing && anim.walkBack) want = anim.walkBack;
+        else if (moving) want = (fast && anim.run) || anim.walk || anim.idle;
+      }
+      this.playClip(record.entity, anim, want);
+    });
+  }
+
+
   /** Nudge the scale by a number of levels — for +/- buttons. */
   nudgeScale(assetId, deltaLevels) {
     const record = this.entities.get(assetId);
@@ -1466,6 +2055,40 @@ export class AppManager {
     record.entity.setPosition(p.x, p.y - bottom, p.z);
     this.emitTransform(assetId);
     return true;
+  }
+
+  /** Rests an object on the environment surface under it (see loadGlbAsset). */
+  placeOnSurface(assetId) {
+    const record = this.entities.get(assetId);
+    if (!record) return false;
+    const box = this.getWorldAabb(record.entity);
+    if (!box) return false;
+    const below = Math.max(this.camera.getPosition().y, box.center.y);
+    const surface = this.surfaceBelow(box.center.x, box.center.z, below, assetId);
+    const p = record.entity.getPosition();
+    record.entity.setPosition(p.x, p.y + (surface - (box.center.y - box.halfExtents.y)), p.z);
+    this.emitTransform(assetId);
+    return true;
+  }
+
+  /**
+   * How far the chase camera can sit from (x, y, z) along `dir` (up to
+   * maxDist) before something solid is in the way: walls and ceilings of the
+   * environment, or other objects. Keeps a small gap in front of them.
+   */
+  clearCameraDistance(x, y, z, dir, maxDist) {
+    const gap = 0.3;
+    for (let t = gap; t <= maxDist; t += 0.2) {
+      const px = x + dir.x * t;
+      const py = y + dir.y * t;
+      const pz = z + dir.z * t;
+      let solid = false;
+      this.forEachColumnNear(px, pz, this.activePlayerId, (bottom, top) => {
+        if (py >= bottom - 0.05 && py <= top + 0.05) solid = true;
+      }, 0.1);
+      if (solid) return Math.max(gap, t - gap);
+    }
+    return maxDist;
   }
 
   getEntity(assetId) {
@@ -1545,6 +2168,9 @@ export class AppManager {
         if (!entity) {
           return reject(new Error('Failed to instantiate entity from 3D model'));
         }
+        // Rigged models (a Tripo rig with a Mixamo skeleton, or any animated
+        // .glb) carry animation clips; they start playing straight away.
+        const animation = this.setupAnimations(entity, asset.resource.animations || []);
 
         const [x, y, z] = position;
         if (exact) {
@@ -1571,6 +2197,11 @@ export class AppManager {
           name,
           type,
           assetRef,
+          // Where an unsaved model came from (the File, or the URL typed
+          // in), so "Save to My things" can store it later. Null once the
+          // model has an assetRef.
+          localSource: assetRef ? null : source,
+          animation,
           interactable: null
         });
 
@@ -1585,9 +2216,18 @@ export class AppManager {
         } else {
           this.dropToGround(assetId);
         }
-        // Only for placed objects — an environment is meant to surround
-        // everything else, so "overlapping" is the normal case for it.
-        if (type !== 'environment') this.resolveObjectOverlap(assetId);
+        if (type === 'environment') {
+          // Start building its solid floors and walls now, in the background.
+          this.getCollisionShape(this.entities.get(assetId));
+        } else {
+          // Inside an environment, stand it on the floor under it (the
+          // highest surface below the camera, so not on a roof when you're
+          // indoors) instead of the flat ground underneath everything.
+          this.placeOnSurface(assetId);
+          // Only for placed objects — an environment is meant to surround
+          // everything else, so "overlapping" is the normal case for it.
+          this.resolveObjectOverlap(assetId);
+        }
         this.emitEntitiesChange();
         if (autoSelect) this.selectEntity(assetId);
         resolve(entity);
@@ -1815,34 +2455,44 @@ export class AppManager {
     const dir = inputSource.getDirection();
     const head = this.camera.getPosition();
 
-    let hitT = Infinity;
-    let valid = false;
-    if (dir.y < -0.02) {
-      hitT = -origin.y / dir.y;
-      const x = origin.x + dir.x * hitT;
-      const z = origin.z + dir.z * hitT;
-      const dx = x - head.x;
-      const dz = z - head.z;
-      valid = dx * dx + dz * dz <= this.teleportRange * this.teleportRange;
-    }
-
-    // Stop the ray at the first object in the way.
-    const ray = new pc.Ray(origin, dir);
-    const hitPoint = new pc.Vec3();
-    this.getObstacleBoxes(this.xrHiddenId).forEach((box) => {
-      if (box.intersectsRay(ray, hitPoint)) {
-        const t = hitPoint.distance(origin);
-        if (t < hitT) {
-          hitT = t;
-          valid = false;
-        }
+    // March along the ray (10 cm steps) through everything's height
+    // columns: it lands on the first floor, step or top it comes down on,
+    // or the flat ground; it stops at the first wall or side it hits.
+    const step = 0.1;
+    const maxLength = this.teleportRange * 1.5 + 4;
+    const p = new pc.Vec3();
+    let end = null;
+    let floorY = null;
+    for (let t = 0; t <= maxLength; t += step) {
+      p.copy(dir).mulScalar(t).add(origin);
+      if (p.y <= FLOOR_Y) {
+        const tf = dir.y < 0 ? (FLOOR_Y - origin.y) / dir.y : t;
+        end = new pc.Vec3().copy(dir).mulScalar(tf).add(origin);
+        floorY = FLOOR_Y;
+        break;
       }
-    });
+      let hit = null;
+      this.forEachColumnNear(p.x, p.z, this.xrHiddenId, (bottom, top) => {
+        if (p.y >= bottom - 0.02 && p.y <= top + 0.02 && (hit === null || top > hit)) hit = top;
+      }, 0.02);
+      if (hit !== null) {
+        end = p.clone();
+        // Coming down onto the top of something: that's a floor.
+        if (dir.y < 0 && p.y >= hit - step * 1.5) floorY = hit;
+        break;
+      }
+    }
+    if (!end) end = new pc.Vec3().copy(dir).mulScalar(4).add(origin);
 
-    const length = Number.isFinite(hitT) ? hitT : 4;
-    const end = new pc.Vec3().copy(dir).mulScalar(length).add(origin);
-    if (valid && this.isPositionBlocked(end.x, end.z, this.xrHiddenId)) valid = false;
-    return { end, onFloor: Number.isFinite(hitT) && end.y < 0.01, valid };
+    let valid = false;
+    if (floorY !== null) {
+      const dx = end.x - head.x;
+      const dz = end.z - head.z;
+      // In range, and room to stand there (nothing in the way up to head height).
+      valid = dx * dx + dz * dz <= this.teleportRange * this.teleportRange &&
+        !this.isBlockedAt(end.x, end.z, floorY, floorY + 1.6, this.xrHiddenId);
+    }
+    return { end, onFloor: floorY !== null, floorY: floorY ?? FLOOR_Y, valid };
   }
 
   /** Per-frame VR work: pointer rays, teleport aiming and snap turning. */
@@ -1879,11 +2529,12 @@ export class AppManager {
       if (state.aiming === src) {
         const hit = this.castTeleportRay(src);
         state.target = hit.end;
+        state.targetY = hit.floorY;
         state.targetValid = hit.valid;
         this.app.drawLine(src.getOrigin(), hit.end, hit.valid ? RAY_COLOR_OK : RAY_COLOR_BAD, false);
         if (hit.onFloor) {
           this.teleportMarker.enabled = true;
-          this.teleportMarker.setPosition(hit.end.x, 0.01, hit.end.z);
+          this.teleportMarker.setPosition(hit.end.x, hit.floorY + 0.01, hit.end.z);
           this.teleportMarkerMat.emissive = hit.valid ? RAY_COLOR_OK : RAY_COLOR_BAD;
           this.teleportMarkerMat.update();
         } else {
@@ -1902,8 +2553,8 @@ export class AppManager {
   }
 
   finishTeleport() {
-    const { target, targetValid } = this.xrState;
-    if (target && targetValid) this.teleportTo(target.x, target.z);
+    const { target, targetValid, targetY } = this.xrState;
+    if (target && targetValid) this.teleportTo(target.x, target.z, targetY || 0);
     this.resetTeleportAim();
   }
 
@@ -1912,11 +2563,13 @@ export class AppManager {
    * by the head's offset, not to (x, z) itself, because you may have
    * walked around inside your real room.
    */
-  teleportTo(x, z) {
+  teleportTo(x, z, floorY = 0) {
     if (!this.isInVR()) return;
     const head = this.camera.getPosition();
     const rig = this.xrRig.getPosition();
-    this.xrRig.setPosition(rig.x + (x - head.x), 0, rig.z + (z - head.z));
+    // The rig sits on the floor you land on, so the headset's real height
+    // above your room's floor puts your eyes at the right height there.
+    this.xrRig.setPosition(rig.x + (x - head.x), floorY, rig.z + (z - head.z));
   }
 
   /** Turns the play space around your head (positive = left). */
@@ -1953,7 +2606,7 @@ export class AppManager {
     this.entities.forEach((record, id) => {
       const name = (record.name || id).slice(0, 60);
       if (!record.assetRef) {
-        warnings.push(`"${name}" was added from this computer, so it can't be saved yet.`);
+        warnings.push(`"${name}" was added from this computer without keeping it, so it can't be saved. Add it again with "Keep in My things" ticked.`);
         return;
       }
       const p = record.entity.getPosition();
@@ -2014,6 +2667,39 @@ export class AppManager {
       throw new Error('Could not save this world:\n' + check.errors.join('\n'));
     }
     return { scene, warnings };
+  }
+
+  /**
+   * A small JPEG of the current view (for "My worlds"), taken right after
+   * the next frame is drawn, while the picture is still in the canvas.
+   * Resolves to a data: URL, or null if it can't be taken.
+   */
+  captureThumbnail(width = 320) {
+    return new Promise((resolve) => {
+      if (!this.app || !this.canvas) return resolve(null);
+      let done = false;
+      const finish = (value) => {
+        if (!done) {
+          done = true;
+          resolve(value);
+        }
+      };
+      this.app.once('frameend', () => {
+        try {
+          const src = this.canvas;
+          const height = Math.max(1, Math.round((width * src.height) / src.width));
+          const out = document.createElement('canvas');
+          out.width = width;
+          out.height = height;
+          out.getContext('2d').drawImage(src, 0, 0, width, height);
+          finish(out.toDataURL('image/jpeg', 0.72));
+        } catch {
+          finish(null);
+        }
+      });
+      this.app.renderNextFrame = true;
+      setTimeout(() => finish(null), 1500);
+    });
   }
 
   /** Removes everything the user added and resets the sky, ground and light. */
@@ -2134,6 +2820,8 @@ export class AppManager {
   // ------------------------------------------------------------------
 
   destroy() {
+    this.collisionWorker?.terminate();
+    this.collisionWorker = null;
     if (this.resizeHandler) {
       window.removeEventListener('resize', this.resizeHandler);
     }

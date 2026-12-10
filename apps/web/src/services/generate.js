@@ -66,6 +66,19 @@ export function startGeneration(input) {
   });
 }
 
+/**
+ * "Make it move": rigs a generated model (Tripo, Mixamo skeleton) and adds
+ * idle/walk/run. Returns { job } to poll with waitForJob; the finished job's
+ * assetId is a new generated model.
+ */
+export function startRig(assetId) {
+  return request('/api/generate/rig', {
+    method: 'POST',
+    headers: headers(true),
+    body: JSON.stringify({ assetId })
+  });
+}
+
 export function fetchJob(id) {
   return request(`/api/generate/jobs/${encodeURIComponent(id)}`, { headers: headers() });
 }

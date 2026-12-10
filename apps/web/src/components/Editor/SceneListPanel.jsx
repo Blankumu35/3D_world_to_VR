@@ -68,8 +68,8 @@ function Group({ label, items, onSelect, onFocus, first }) {
               <span style={nameStyle}>{item.name}</span>
               {item.isPlayer && <span style={{ ...badgeStyle, background: '#DBEAFE', color: BLUE }}>🎮 You</span>}
               {item.interactable && <span style={badgeStyle} title="Does something when you press E">E</span>}
-              {item.source === 'upload' && (
-                <span style={{ ...badgeStyle, background: '#FEF3C7', color: '#92400E' }} title="Added from this computer, so it won't be saved yet">
+              {item.source === 'local' && (
+                <span style={{ ...badgeStyle, background: '#FEF3C7', color: '#92400E' }} title="Added from this computer without keeping it, so it won't be saved. Add it again with 'Keep in My things' ticked.">
                   not saved
                 </span>
               )}

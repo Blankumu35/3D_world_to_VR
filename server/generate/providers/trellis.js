@@ -11,12 +11,9 @@
 //      server), so text goes through a picture first. Tripo does the
 //      same thing internally.
 //
-//   2. The official TRELLIS Space (default JeffreyXiang/TRELLIS, model
-//      microsoft/TRELLIS-image-large) through the Gradio client:
-//        /start_session     makes the Space's per-user folder
-//        /preprocess_image  removes the background
-//        /image_to_3d       builds the 3D model (kept in the session)
-//        /extract_glb       simplifies it and exports a .glb
+//   2. The official TRELLIS Space (trellis-community/TRELLIS) through the
+//      Gradio client. Its /generate_and_extract_glb endpoint accepts an
+//      image and returns the generated GLB in output slot 2.
 //      ZeroGPU time is charged to the HF_TOKEN account (a few models a day
 //      on a free account, many more on PRO).
 //
@@ -27,7 +24,7 @@
 // Settings (.env):
 //   HF_TOKEN                    required (fine-grained, with "Make calls to
 //                               Inference Providers" and access to public Spaces)
-//   TRELLIS_SPACE               default JeffreyXiang/TRELLIS
+//   TRELLIS_SPACE               default trellis-community/TRELLIS
 //   HF_TEXT_TO_IMAGE_MODEL      default black-forest-labs/FLUX.1-schnell
 //   HF_TEXT_TO_IMAGE_PROVIDER   default auto
 //   TRELLIS_TEXTURE_SIZE        default 1024
@@ -49,10 +46,31 @@ export function picturePrompt(prompt) {
 /** Default text-to-image: Hugging Face Inference Providers. */
 async function hfTextToImage({ prompt, token, model, provider, signal }) {
   const client = new InferenceClient(token);
-  const blob = await client.textToImage(
-    { model, provider, inputs: picturePrompt(prompt) },
-    { outputType: 'blob', signal }
-  );
+  let blob;
+  try {
+    blob = await client.textToImage(
+      { model, provider, inputs: picturePrompt(prompt) },
+      { outputType: 'blob', signal }
+    );
+  } catch (err) {
+    const detail = String(err?.message || err || 'Unknown Hugging Face error');
+    if (/401|403|gated|access to this model|accept.*condition|unauthori[sz]ed/i.test(detail)) {
+      throw new GenerationError(
+        `Hugging Face text-to-image access was rejected: ${detail}`,
+        'Hugging Face could not access the image model. Accept its access conditions and check that your token allows Inference Providers.'
+      );
+    }
+    if (/402|429|quota|billing|credit|rate.?limit/i.test(detail)) {
+      throw new GenerationError(
+        `Hugging Face text-to-image quota/provider limit: ${detail}`,
+        'Hugging Face has no image-generation credits remaining, so text-to-3D cannot start. Add Inference Provider credits or use Picture mode with an uploaded image.'
+      );
+    }
+    throw new GenerationError(
+      `Hugging Face text-to-image failed: ${detail}`,
+      'Hugging Face could not draw the picture for that prompt. Check the server log for the image-maker error, then try again.'
+    );
+  }
   return { buffer: Buffer.from(await blob.arrayBuffer()), mimeType: blob.type || 'image/png' };
 }
 
@@ -63,32 +81,54 @@ function fileUrl(value) {
   return value.url || value.path || null;
 }
 
-/**
- * Builds a call's payload from the Space's own parameter list: values we
- * know by name, the Space's defaults for the rest. Throws if the Space
- * needs something we don't know how to fill.
- */
-export function buildPayload(apiInfo, endpoint, values) {
-  const info = apiInfo?.named_endpoints?.[endpoint];
-  if (!info) {
-    throw new GenerationError(
-      `The TRELLIS Space has no ${endpoint} endpoint any more (it may have been updated).`,
-      MESSAGES.failed
-    );
+/** TRELLIS omits metallicFactor, whose glTF default makes its textures render dark without reflections. */
+export function setDefaultMetalnessToZero(glb) {
+  if (!Buffer.isBuffer(glb) || glb.toString('ascii', 0, 4) !== 'glTF' || glb.readUInt32LE(4) !== 2) {
+    throw new Error('The provider did not send back a .glb model.');
   }
-  const payload = {};
-  for (const p of info.parameters || []) {
-    const name = p.parameter_name;
-    if (name in values) payload[name] = values[name];
-    else if (p.parameter_has_default) payload[name] = p.parameter_default;
-    else {
-      throw new GenerationError(
-        `The TRELLIS Space's ${endpoint} needs "${name}", which this app doesn't know how to fill.`,
-        MESSAGES.failed
-      );
+
+  const chunks = [];
+  let jsonChunkIndex = -1;
+  let offset = 12;
+  while (offset + 8 <= glb.length) {
+    const length = glb.readUInt32LE(offset);
+    const type = glb.readUInt32LE(offset + 4);
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + length;
+    if (dataEnd > glb.length) throw new Error('The GLB contains an invalid chunk.');
+    chunks.push({ type, data: glb.subarray(dataStart, dataEnd) });
+    if (type === 0x4e4f534a) jsonChunkIndex = chunks.length - 1;
+    offset = dataEnd;
+  }
+
+  if (offset !== glb.length || jsonChunkIndex < 0) throw new Error('The GLB has no valid JSON chunk.');
+  const document = JSON.parse(chunks[jsonChunkIndex].data.toString('utf8').trim());
+  let changed = false;
+  for (const material of document.materials || []) {
+    const pbr = material.pbrMetallicRoughness;
+    if (pbr && pbr.metallicFactor === undefined) {
+      pbr.metallicFactor = 0;
+      changed = true;
     }
   }
-  return payload;
+  if (!changed) return glb;
+
+  const json = Buffer.from(JSON.stringify(document));
+  const padding = (4 - (json.length % 4)) % 4;
+  chunks[jsonChunkIndex].data = Buffer.concat([json, Buffer.alloc(padding, 0x20)]);
+  const totalLength = 12 + chunks.reduce((sum, chunk) => sum + 8 + chunk.data.length, 0);
+  const output = Buffer.alloc(totalLength);
+  output.write('glTF', 0, 'ascii');
+  output.writeUInt32LE(2, 4);
+  output.writeUInt32LE(totalLength, 8);
+  offset = 12;
+  for (const chunk of chunks) {
+    output.writeUInt32LE(chunk.data.length, offset);
+    output.writeUInt32LE(chunk.type, offset + 4);
+    chunk.data.copy(output, offset + 8);
+    offset += 8 + chunk.data.length;
+  }
+  return output;
 }
 
 /** Turns Gradio / ZeroGPU error text into something useful. */
@@ -118,11 +158,15 @@ export function createTrellisProvider(env = process.env, deps = {}) {
   const connect = deps.connect || ((space, options) => Client.connect(space, options));
   const textToImage = deps.textToImage || hfTextToImage;
   const token = () => env.HF_TOKEN;
-  const space = () => env.TRELLIS_SPACE || 'JeffreyXiang/TRELLIS';
+  const space = () => {
+    const configured = env.TRELLIS_SPACE;
+    return !configured || configured === 'JeffreyXiang/TRELLIS'
+      ? 'trellis-community/TRELLIS'
+      : configured;
+  };
 
-  // Runs one Space endpoint. Uses submit() so queue position can be shown.
-  async function runEndpoint(client, apiInfo, endpoint, values, onQueue, signal) {
-    const payload = buildPayload(apiInfo, endpoint, values);
+  // Submit through Gradio's queue so queue position can be shown.
+  async function runEndpoint(client, endpoint, payload, onQueue, signal) {
     if (typeof client.submit !== 'function') {
       return client.predict(endpoint, payload);
     }
@@ -168,11 +212,12 @@ export function createTrellisProvider(env = process.env, deps = {}) {
         let picture = image;
         if (mode === 'text') {
           await report({ stage: 'Drawing a picture', progress: 5 });
+          const configuredProvider = env.HF_TEXT_TO_IMAGE_PROVIDER || 'nscale';
           picture = await textToImage({
             prompt,
             token: token(),
             model: env.HF_TEXT_TO_IMAGE_MODEL || 'black-forest-labs/FLUX.1-schnell',
-            provider: env.HF_TEXT_TO_IMAGE_PROVIDER || 'auto',
+            provider: configuredProvider === 'auto' ? 'nscale' : configuredProvider,
             signal
           });
           // Show the child the picture while the 3D part runs.
@@ -182,71 +227,39 @@ export function createTrellisProvider(env = process.env, deps = {}) {
         // 2. Picture -> 3D on the TRELLIS Space
         await report({ stage: 'Connecting to TRELLIS', progress: 22 });
         client = await connect(space(), {
-          hf_token: token(),
+          token: token(),
           events: ['data', 'status']
         });
-        const apiInfo = await client.view_api();
-        const has = (name) => !!apiInfo?.named_endpoints?.[name];
         const onQueue = (position) => report({ stage: `Waiting in line (number ${position})` });
-
-        // demo.load(start_session) doesn't fire for API clients, but the
-        // Space writes its files into the folder it creates.
-        if (has('/start_session')) {
-          await runEndpoint(client, apiInfo, '/start_session', {}, onQueue, signal);
-        }
-
-        let imageInput = handle_file(new Blob([picture.buffer], { type: picture.mimeType || 'image/png' }));
-        if (has('/preprocess_image')) {
-          await report({ stage: 'Cutting out the background', progress: 28 });
-          const pre = await runEndpoint(client, apiInfo, '/preprocess_image', { image: imageInput }, onQueue, signal);
-          // Pass the Space's own file reference back when we have one, so
-          // the cleaned image isn't downloaded and uploaded again.
-          const cleaned = pre?.data?.[0];
-          if (cleaned?.meta?._type === 'gradio.FileData') imageInput = cleaned;
-          else if (fileUrl(cleaned)) imageInput = handle_file(fileUrl(cleaned));
-        }
-
-        await report({ stage: 'Building in 3D', progress: 35 });
-        await runEndpoint(
+        await report({ stage: 'Starting TRELLIS session', progress: 25 });
+        await runEndpoint(client, '/start_session', {}, onQueue, signal);
+        await report({ stage: 'Building in 3D', progress: 28 });
+        const result = await runEndpoint(
           client,
-          apiInfo,
-          '/image_to_3d',
+          '/generate_and_extract_glb',
           {
-            image: imageInput,
+            image: handle_file(new Blob([picture.buffer], { type: picture.mimeType || 'image/png' })),
             multiimages: [],
-            is_multiimage: false,
             seed: Math.floor(Math.random() * 2_147_483_647),
-            randomize_seed: false,
             ss_guidance_strength: 7.5,
             ss_sampling_steps: 12,
             slat_guidance_strength: 3,
             slat_sampling_steps: 12,
-            multiimage_algo: 'stochastic'
-          },
-          onQueue,
-          signal
-        );
-
-        await report({ stage: 'Making the model file', progress: 75 });
-        const extracted = await runEndpoint(
-          client,
-          apiInfo,
-          '/extract_glb',
-          {
+            multiimage_algo: 'stochastic',
             mesh_simplify: Number(env.TRELLIS_MESH_SIMPLIFY) || 0.95,
             texture_size: Number(env.TRELLIS_TEXTURE_SIZE) || 1024
           },
           onQueue,
           signal
         );
-        const urls = (extracted?.data || []).map(fileUrl).filter(Boolean);
-        const glbUrl = urls.find((u) => /\.glb(\?|$)/i.test(u)) || urls[0];
+        const glbUrl = fileUrl(result?.data?.[2]);
         if (!glbUrl) throw new GenerationError('TRELLIS returned no model file', MESSAGES.failed);
 
         await report({ stage: 'Downloading', progress: 92 });
-        const { buffer: glb } = await download(glbUrl, {
+        const { buffer: downloadedGlb } = await download(glbUrl, {
           headers: { Authorization: `Bearer ${token()}` }
         });
+        const glb = setDefaultMetalnessToZero(downloadedGlb);
         assertGlb(glb);
         return { glb, preview: mode === 'image' ? picture : null };
       } catch (err) {

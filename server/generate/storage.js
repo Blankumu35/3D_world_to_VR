@@ -82,6 +82,16 @@ export async function savePreview(assetId, preview) {
   return file;
 }
 
+/** One stored model's metadata, or null. */
+export async function readModelMeta(assetId) {
+  if (!isAssetId(assetId)) return null;
+  try {
+    return JSON.parse(await fs.readFile(path.join(GENERATED_DIR, `${assetId}.json`), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
 /** Every stored model's metadata, newest first. */
 export async function listModels() {
   let names;

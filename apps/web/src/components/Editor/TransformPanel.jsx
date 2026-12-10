@@ -18,7 +18,9 @@ import {
 
 /**
  * TransformPanel ("Things" tab of SidePanel, when something is selected)
- * Controlled UI for the selected object's name, size, rotation and position.
+ * Controlled UI for the selected object's name, size, rotation and position,
+ * plus "Save to My things", which keeps it (at this size and turn) as a card
+ * in the left panel to reuse in any world.
  * "All things" goes back to the list (SceneListPanel) by deselecting.
  * Junior mode: large slider thumbs and plain words, everything the child
  * needs and nothing more. Values flow down from App state; every change
@@ -33,7 +35,9 @@ export function TransformPanel({
   onScaleLevelChange,
   onDropToGround,
   onFocus,
-  onDelete
+  onDelete,
+  onSaveToLibrary,
+  onMakeItMove
 }) {
   if (!selection) {
     return (
@@ -156,12 +160,101 @@ export function TransformPanel({
         </div>
       </div>
 
+      {selection.type !== 'environment' && (selection.animated || (onMakeItMove && selection.source === 'generated')) && (
+        <div style={sectionStyle}>
+          <span style={sectionLabelStyle}>Moving</span>
+          {selection.animated ? (
+            <p style={{ ...hintStyle, marginTop: 0 }}>
+              🏃 This one moves. Pick it in the 🎮 Player tab and walk around to see it walk.
+            </p>
+          ) : (
+            <MakeItMoveButton key={selection.id} onMakeItMove={onMakeItMove} />
+          )}
+        </div>
+      )}
+
+      {onSaveToLibrary && (
+        <div style={sectionStyle}>
+          <SaveToLibraryButton key={selection.id} type={selection.type} onSave={onSaveToLibrary} />
+        </div>
+      )}
+
       <div style={{ ...sectionStyle, paddingBottom: 0 }}>
         <button style={dangerButtonStyle} onClick={onDelete}>
           🗑️ Remove object
         </button>
       </div>
     </div>
+  );
+}
+
+/**
+ * "Make it move": asks the server to rig this AI-made model and shows each
+ * stage ("Adding bones", "Teaching it to move") while it works. When it's
+ * done, App swaps in the moving version, which reselects it, so this button
+ * disappears and the "This one moves" note shows instead.
+ */
+function MakeItMoveButton({ onMakeItMove }) {
+  const [state, setState] = useState({ status: 'idle', message: '' }); // idle | working | error
+
+  const handleClick = async () => {
+    setState({ status: 'working', message: 'Starting…' });
+    try {
+      await onMakeItMove((job) => {
+        if (job?.stage) setState({ status: 'working', message: `${job.stage}… ${job.progress ?? 0}%` });
+      });
+    } catch (err) {
+      setState({ status: 'error', message: err.message || 'It could not learn to move.' });
+    }
+  };
+
+  return (
+    <>
+      <button style={moveButtonStyle} onClick={handleClick} disabled={state.status === 'working'}>
+        {state.status === 'working' ? '⏳ Working on it' : '🦴 Make it move'}
+      </button>
+      <p style={{ ...hintStyle, color: state.status === 'error' ? '#B91C1C' : MUTED }}>
+        {state.message || 'Gives characters and animals bones, so they can stand, walk and run. Takes about a minute.'}
+      </p>
+    </>
+  );
+}
+
+/**
+ * "Save to My things". Shows saving / saved / the error in place, so the
+ * child sees what happened without a pop-up. Keyed on the selected id, so
+ * picking another thing resets it.
+ */
+function SaveToLibraryButton({ type, onSave }) {
+  const [state, setState] = useState({ status: 'idle', message: '' }); // idle | saving | saved | error
+
+  const handleClick = async () => {
+    setState({ status: 'saving', message: '' });
+    try {
+      const item = await onSave();
+      setState({ status: 'saved', message: `"${item?.name}" is in My things, on the left.` });
+    } catch (err) {
+      setState({ status: 'error', message: err.message || 'It could not be saved.' });
+    }
+  };
+
+  const label = {
+    idle: '⭐ Save to My things',
+    saving: '⏳ Saving…',
+    saved: '✅ Saved! Save again',
+    error: '⭐ Try saving again'
+  }[state.status];
+
+  return (
+    <>
+      <button style={saveButtonStyle} onClick={handleClick} disabled={state.status === 'saving'}>
+        {label}
+      </button>
+      <p style={{ ...hintStyle, color: state.status === 'error' ? '#B91C1C' : MUTED }}>
+        {state.message ||
+          `Keeps this ${type === 'environment' ? 'place' : 'thing'} at this size and turn, so you can use it again in any world.`}
+      </p>
+    </>
   );
 }
 
@@ -302,3 +395,21 @@ const nameInputStyle = {
 };
 
 const tipListStyle = { margin: '10px 0 0', paddingLeft: '18px', fontSize: '12px', color: MUTED, lineHeight: 1.8 };
+
+const saveButtonStyle = {
+  ...chipStyle,
+  width: '100%',
+  minHeight: '40px',
+  border: '1px solid #FCD34D',
+  background: '#FFFBEB',
+  color: '#92400E'
+};
+
+const moveButtonStyle = {
+  ...chipStyle,
+  width: '100%',
+  minHeight: '40px',
+  border: '1px solid #A7F3D0',
+  background: '#ECFDF5',
+  color: '#065F46'
+};

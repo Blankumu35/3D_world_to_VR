@@ -147,4 +147,5 @@ npx @gltf-transform/cli optimize "path/to/scene.gltf" "path/to/out.glb" --textur
 ## Credits
 
 - "full_gameready_city_buildings" by [ap-school](https://sketchfab.com/ap-school), [Sketchfab](https://sketchfab.com/3d-models/full-gameready-city-buildings-19d5a4e5416c458982486e608a34930b), licensed under [CC-BY-4.0](http://creativecommons.org/licenses/by/4.0/).
+- `fox.glb`: "Fox" from the [Khronos glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox); low-poly fox by PixelMannen (CC0), rigging and animation by @tomkranis (CC-BY-4.0), glTF conversion by @AsoboStudio and @scurest.
 - `old_rusty_car.glb`, `low_poly_person.glb`, `american_school_classroom_interior_high-poly.glb`: source and licence to be added.

@@ -8,6 +8,7 @@
 //   same computer through localStorage. No server needed.
 
 import { getAssetById } from '../assets/AssetLibrary';
+import { uploadedModelUrl } from './library';
 
 const PREVIEW_KEY = 'vr-world-builder.preview';
 
@@ -27,13 +28,15 @@ export function normaliseRoomCode(text) {
 /**
  * Turns a saved { source, id } asset ref back into a URL the engine can
  * load: built-in library items from the app's own files, generated models
- * from the server (server/data/generated). Uploads aren't stored yet.
+ * from the server (server/data/generated), and models kept in "My things"
+ * (server/data/uploads). Models added without keeping them can't be saved.
  */
 export function resolveAssetUrl(ref) {
   if (ref?.source === 'builtin') return getAssetById(ref.id)?.url ?? null;
   if (ref?.source === 'generated' && /^[A-Za-z0-9_-]{1,64}$/.test(ref.id || '')) {
     return `/api/generated/${ref.id}.glb`;
   }
+  if (ref?.source === 'upload') return uploadedModelUrl(ref.id);
   return null;
 }
 

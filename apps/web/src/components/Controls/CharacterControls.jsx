@@ -19,16 +19,19 @@ export function CharacterControls({ onMoveInputChange }) {
 
   useKeyboardMovement((input) => {
     onMoveInputChange?.(input);
-    setIsMoving(input.forward || input.backward || input.left || input.right);
+    setIsMoving(input.forward || input.backward || input.left || input.right || input.turnLeft || input.turnRight);
   });
 
   return (
     <div style={{ ...hintStyle, opacity: isMoving ? 0.35 : 0.9 }}>
       <kbd style={kbdStyle}>W</kbd>
+      <kbd style={kbdStyle}>S</kbd> to walk (S reverses, steering like a car) &nbsp;·&nbsp;
+      <kbd style={kbdStyle}>←</kbd>
+      <kbd style={kbdStyle}>→</kbd> to turn &nbsp;·&nbsp;
       <kbd style={kbdStyle}>A</kbd>
-      <kbd style={kbdStyle}>S</kbd>
-      <kbd style={kbdStyle}>D</kbd> to walk &nbsp;·&nbsp;
-      <kbd style={kbdStyle}>Shift</kbd> to run
+      <kbd style={kbdStyle}>D</kbd> to step sideways &nbsp;·&nbsp;
+      <kbd style={kbdStyle}>Shift</kbd> to run &nbsp;·&nbsp;
+      <kbd style={kbdStyle}>Space</kbd> to jump (hold to go higher)
     </div>
   );
 }

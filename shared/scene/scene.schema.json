@@ -389,7 +389,7 @@
       }
     },
     "action": {
-      "description": "Behaviours are data, not code, so they can be saved. Add new types here as new oneOf branches.",
+      "description": "Behaviours are data, not code, so they can be saved. Add new types here as new oneOf branches. message: show a line of text. guide: open the guide character's chat.",
       "type": "object",
       "required": [
         "type"
@@ -397,7 +397,8 @@
       "properties": {
         "type": {
           "enum": [
-            "message"
+            "message",
+            "guide"
           ]
         }
       },
@@ -420,6 +421,18 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 200
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "guide"
             }
           }
         }

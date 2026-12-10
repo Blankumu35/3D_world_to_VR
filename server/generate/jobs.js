@@ -112,6 +112,7 @@ async function run(provider, job, input) {
     job.status = 'running';
     job.stage = 'Starting';
     job.progress = 2;
+    console.info(`[generate] Creating ${job.name} (${provider.id}, ${job.mode}, job ${job.id})`);
 
     const report = async ({ stage, progress, preview } = {}) => {
       if (stage) job.stage = stage;
@@ -145,6 +146,9 @@ async function run(provider, job, input) {
     job.status = 'done';
     job.stage = 'Ready';
     job.progress = 100;
+    console.info(
+      `[generate] Finished ${job.name}; saved ${record.bytes} bytes at /api/generated/${job.assetId}.glb (job ${job.id})`
+    );
   } catch (err) {
     job.status = 'failed';
     job.stage = 'Something went wrong';

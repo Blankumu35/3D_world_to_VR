@@ -1,9 +1,39 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { getLibraryFor } from '../../assets/AssetLibrary';
+import { listLibrary, keepInLibrary, removeFromLibrary } from '../../services/library';
+import { resolveAssetUrl } from '../../services/publish';
 
 // The MIME type used on the drag event's DataTransfer so Canvas3D can tell
 // a library-card drag apart from, say, a browser file drag.
 export const ASSET_DRAG_MIME = 'application/x-vr-world-builder-asset';
+
+/**
+ * What App.handleAddAsset needs for a card. A kept item loads its `model`
+ * (an uploaded file, or a built-in/generated model saved resized) and brings
+ * its `preset` (size and turn) with it.
+ */
+function toPayload(item) {
+  if (item.kept) {
+    return {
+      source: resolveAssetUrl(item.model),
+      name: item.name,
+      type: item.type,
+      assetRef: { ...item.model },
+      preset: item.preset || null
+    };
+  }
+  return { id: item.id, source: item.url, name: item.name, type: item.type, interaction: item.interaction || null };
+}
+
+/** "https://x.org/models/red-bike.glb?v=2" -> "red-bike.glb" */
+function nameFromUrl(url) {
+  try {
+    const last = new URL(url, window.location.href).pathname.split('/').filter(Boolean).pop();
+    return last ? decodeURIComponent(last) : 'My model';
+  } catch {
+    return 'My model';
+  }
+}
 
 /**
  * AssetLibraryPanel
@@ -12,53 +42,176 @@ export const ASSET_DRAG_MIME = 'application/x-vr-world-builder-asset';
  * click to add at a default spot. Every tab also has an "upload your own"
  * section (local .glb/.gltf file or a URL) so custom environments and
  * objects both go through the same flow.
+ *
+ * "Keep in My things" (ticked by default) sends an uploaded .glb to the
+ * server (services/library.js), which stores it and returns an id. The model
+ * then shows up as a card under "My things" in the matching tab after every
+ * reload, and worlds that use it can be saved, published and seen in VR
+ * ({ source: 'upload', id }). Unticked, the model is only added to this
+ * world for now, as before. Only .glb can be kept: a .gltf usually needs
+ * its .bin and texture files next to it.
+ *
+ * Objects saved from the world ("Save to My things" in TransformPanel)
+ * appear here too; App bumps `libraryVersion` after a save so the list
+ * reloads.
  */
-export function AssetLibraryPanel({ onAddAsset, isImporting }) {
+export function AssetLibraryPanel({ onAddAsset, isImporting, libraryVersion = 0 }) {
   const [activeTab, setActiveTab] = useState('objects'); // 'objects' | 'environments'
   const [urlInput, setUrlInput] = useState('');
+  const [keep, setKeep] = useState(true);
+  const [kept, setKept] = useState([]); // [{ id, name, type, url, ... }]
+  const [libraryNote, setLibraryNote] = useState('');
+  const [isKeeping, setIsKeeping] = useState(false);
   const fileInputRef = useRef(null);
 
-  const items = getLibraryFor(activeTab);
+  const busy = isImporting || isKeeping;
   const currentType = activeTab === 'environments' ? 'environment' : 'object';
+  const builtIn = getLibraryFor(activeTab);
+  const keptHere = kept.filter((item) => item.type === currentType).map((item) => ({ ...item, kept: true }));
+
+  // Load "My things" on start and after something is saved from the world.
+  // If the server is off, the built-in cards still work; the note explains
+  // why kept models are missing.
+  useEffect(() => {
+    let cancelled = false;
+    listLibrary()
+      .then((items) => {
+        if (cancelled) return;
+        setKept(items);
+        setLibraryNote('');
+      })
+      .catch(() => !cancelled && setLibraryNote('Start the world server to see the models you kept.'));
+    return () => {
+      cancelled = true;
+    };
+  }, [libraryVersion]);
 
   const handleDragStart = (e, item) => {
     e.dataTransfer.effectAllowed = 'copy';
-    e.dataTransfer.setData(
-      ASSET_DRAG_MIME,
-      JSON.stringify({ id: item.id, source: item.url, name: item.name, type: item.type })
-    );
+    e.dataTransfer.setData(ASSET_DRAG_MIME, JSON.stringify(toPayload(item)));
     // Fallback plain-text payload so a drop handler that only reads text
     // still gets something useful.
     e.dataTransfer.setData('text/plain', item.url);
   };
 
   const handleCardClick = (item) => {
-    if (isImporting) return;
-    onAddAsset({ id: item.id, source: item.url, name: item.name, type: item.type });
+    if (busy) return;
+    const payload = toPayload(item);
+    if (!payload.source) {
+      alert(`"${item.name}" can't be found any more. You can take it out of My things with the ✕.`);
+      return;
+    }
+    onAddAsset(payload);
+  };
+
+  const handleRemoveKept = async (e, item) => {
+    e.stopPropagation(); // don't also add it to the world
+    if (!window.confirm(`Take "${item.name}" out of My things?\n\nWorlds that already use it will still work.`)) return;
+    try {
+      await removeFromLibrary(item.id);
+      setKept((list) => list.filter((k) => k.id !== item.id));
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  /**
+   * Adds a model to the world and, when "Keep" is ticked, to My things.
+   * If keeping fails, the model is still added (unsaved) and the user is told.
+   */
+  const addAndMaybeKeep = async ({ blob, source, name, canKeep }) => {
+    if (!keep || !canKeep) {
+      onAddAsset({ source, name, type: currentType });
+      return;
+    }
+    setIsKeeping(true);
+    try {
+      const item = await keepInLibrary(blob, { name, type: currentType });
+      setKept((list) => [item, ...list]);
+      setLibraryNote('');
+      onAddAsset(toPayload({ ...item, kept: true }));
+    } catch (err) {
+      alert(`${err.message}\n\nIt was added to your world, but it won't be saved.`);
+      onAddAsset({ source, name, type: currentType });
+    } finally {
+      setIsKeeping(false);
+    }
   };
 
   // ---- Upload-your-own (local file or URL), tagged with the active tab's type ----
 
-  const handleFileChange = (e) => {
+  const handleFileChange = async (e) => {
     const file = e.target.files?.[0];
+    e.target.value = ''; // so picking the same file again still fires
     if (!file) return;
 
-    if (!file.name.endsWith('.glb') && !file.name.endsWith('.gltf')) {
+    const lower = file.name.toLowerCase();
+    const isGlb = lower.endsWith('.glb');
+    if (!isGlb && !lower.endsWith('.gltf')) {
       alert('Please select a valid .glb or .gltf 3D model file.');
       return;
     }
+    if (keep && !isGlb) {
+      alert('Only .glb files can be kept in My things. This .gltf will be added to your world, but it won\'t be saved.');
+    }
 
-    onAddAsset({ source: file, name: file.name, type: currentType });
-    e.target.value = ''; // Reset input selection
+    await addAndMaybeKeep({ blob: file, source: file, name: file.name, canKeep: isGlb });
   };
 
-  const handleUrlSubmit = (e) => {
+  const handleUrlSubmit = async (e) => {
     e.preventDefault();
-    if (!urlInput.trim() || isImporting) return;
-
-    onAddAsset({ source: urlInput.trim(), name: `model_${Date.now()}`, type: currentType });
+    const url = urlInput.trim();
+    if (!url || busy) return;
     setUrlInput('');
+
+    const name = nameFromUrl(url);
+    if (!keep) {
+      onAddAsset({ source: url, name: `model_${Date.now()}`, type: currentType });
+      return;
+    }
+
+    // To keep it, the browser downloads the file and sends it to our server.
+    // Some sites don't allow that (CORS); then it's only added, not kept.
+    let blob = null;
+    setIsKeeping(true);
+    try {
+      const res = await fetch(url);
+      if (res.ok) blob = await res.blob();
+    } catch {
+      // blocked by the other site, or offline
+    } finally {
+      setIsKeeping(false);
+    }
+    if (!blob) {
+      alert('That website would not let the model be kept. It will be added to your world, but it won\'t be saved.');
+    }
+    await addAndMaybeKeep({ blob, source: url, name, canKeep: !!blob });
   };
+
+  const renderCard = (item) => (
+    <div
+      key={item.kept ? `kept-${item.id}` : item.id}
+      draggable={!busy}
+      onDragStart={(e) => handleDragStart(e, item)}
+      onClick={() => handleCardClick(item)}
+      style={item.kept ? keptCardStyle : cardStyle}
+      title={`Drag onto the scene, or click to add "${item.name}"`}
+    >
+      {item.kept && (
+        <button
+          type="button"
+          onClick={(e) => handleRemoveKept(e, item)}
+          style={removeButtonStyle}
+          aria-label={`Take ${item.name} out of My things`}
+          title="Take out of My things"
+        >
+          ✕
+        </button>
+      )}
+      <span style={cardIconStyle}>{item.kept ? keptIcon(item) : item.icon}</span>
+      <span style={cardLabelStyle}>{item.name}</span>
+    </div>
+  );
 
   return (
     <div style={panelStyle}>
@@ -80,28 +233,37 @@ export function AssetLibraryPanel({ onAddAsset, isImporting }) {
 
       <p style={hintStyle}>Drag a card onto the scene, or click to add it.</p>
 
-      {/* ---- Draggable grid ---- */}
-      <div style={gridStyle}>
-        {items.map((item) => (
-          <div
-            key={item.id}
-            draggable={!isImporting}
-            onDragStart={(e) => handleDragStart(e, item)}
-            onClick={() => handleCardClick(item)}
-            style={cardStyle}
-            title={`Drag onto the scene, or click to add "${item.name}"`}
-          >
-            <span style={cardIconStyle}>{item.icon}</span>
-            <span style={cardLabelStyle}>{item.name}</span>
-          </div>
-        ))}
-      </div>
+      {/* ---- Built-in cards ---- */}
+      <div style={gridStyle}>{builtIn.map(renderCard)}</div>
+
+      {/* ---- My things: models the user kept ---- */}
+      {(keptHere.length > 0 || libraryNote) && (
+        <div style={keptSectionStyle}>
+          <p style={sectionLabelStyle}>⭐ My things</p>
+          {libraryNote && <p style={hintStyle}>{libraryNote}</p>}
+          {keptHere.length > 0 && <div style={gridStyle}>{keptHere.map(renderCard)}</div>}
+        </div>
+      )}
 
       {/* ---- Upload your own ---- */}
       <div style={uploadSectionStyle}>
         <p style={uploadLabelStyle}>
           Upload your own {currentType === 'environment' ? 'environment' : 'object'}
         </p>
+
+        <label style={keepLabelStyle}>
+          <input
+            type="checkbox"
+            checked={keep}
+            onChange={(e) => setKeep(e.target.checked)}
+            disabled={busy}
+            style={{ margin: 0 }}
+          />
+          <span>
+            ⭐ Keep in My things
+            <span style={keepHintStyle}> so you can use it again</span>
+          </span>
+        </label>
 
         <input
           type="file"
@@ -112,10 +274,10 @@ export function AssetLibraryPanel({ onAddAsset, isImporting }) {
         />
         <button
           onClick={() => fileInputRef.current?.click()}
-          disabled={isImporting}
+          disabled={busy}
           style={uploadButtonStyle}
         >
-          📁 Upload Local .GLB File
+          {isKeeping ? '⏳ Keeping it…' : '📁 Upload Local .GLB File'}
         </button>
 
         <div style={orDividerStyle}>— OR —</div>
@@ -126,10 +288,10 @@ export function AssetLibraryPanel({ onAddAsset, isImporting }) {
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
             placeholder="Paste model URL (.glb)"
-            disabled={isImporting}
+            disabled={busy}
             style={urlInputStyle}
           />
-          <button type="submit" disabled={isImporting} style={submitButtonStyle}>
+          <button type="submit" disabled={busy} style={submitButtonStyle}>
             Load
           </button>
         </form>
@@ -233,3 +395,49 @@ const submitButtonStyle = {
   border: 'none',
   cursor: 'pointer',
 };
+
+/** ✨ for a saved AI model, 🗺️ for a place, ⭐ for everything else. */
+function keptIcon(item) {
+  if (item.type === 'environment') return '🗺️';
+  return item.model?.source === 'generated' ? '✨' : '⭐';
+}
+
+const keptSectionStyle = { marginBottom: '6px' };
+
+const sectionLabelStyle = { fontSize: '11px', fontWeight: 700, color: '#92400E', margin: '0 0 8px' };
+
+const keptCardStyle = {
+  ...cardStyle,
+  position: 'relative',
+  border: '1px solid #FCD34D',
+  background: '#FFFBEB',
+};
+
+const removeButtonStyle = {
+  position: 'absolute',
+  top: '2px',
+  right: '2px',
+  width: '18px',
+  height: '18px',
+  padding: 0,
+  lineHeight: '16px',
+  fontSize: '10px',
+  borderRadius: '50%',
+  border: '1px solid #E2E8F0',
+  background: '#FFF',
+  color: '#64748B',
+  cursor: 'pointer',
+};
+
+const keepLabelStyle = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  fontSize: '12px',
+  fontWeight: 600,
+  color: '#334155',
+  margin: '0 0 10px',
+  cursor: 'pointer',
+};
+
+const keepHintStyle = { fontWeight: 400, color: '#888' };

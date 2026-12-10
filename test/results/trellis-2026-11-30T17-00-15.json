@@ -1,0 +1,200 @@
+{
+  "startedAt": "2026-11-30T17:00:15.004Z",
+  "api": "http://localhost:3001",
+  "results": [
+    {
+      "file": "01_toy_robot.png",
+      "name": "01_toy_robot",
+      "totalMs": 20182,
+      "stages": [
+        {
+          "stage": "Building in 3D",
+          "atMs": 2042
+        },
+        {
+          "stage": "Ready",
+          "atMs": 20181
+        }
+      ],
+      "assetId": "gen_tnxkZu14xysPfx2E",
+      "url": "http://localhost:3001/api/generated/gen_tnxkZu14xysPfx2E.glb",
+      "glb": {
+        "bytes": 1029820,
+        "meshes": 1,
+        "primitives": 1,
+        "vertices": 5948,
+        "triangles": 9186,
+        "materials": 1,
+        "textures": [
+          {
+            "mimeType": "image/png",
+            "bytes": 799312,
+            "width": 1024,
+            "height": 1024
+          }
+        ],
+        "boundingBox": [
+          0.651,
+          0.999,
+          0.61
+        ],
+        "extensions": []
+      },
+      "questOk": true,
+      "ok": true
+    },
+    {
+      "file": "02_treehouse.png",
+      "name": "02_treehouse",
+      "totalMs": 20129,
+      "stages": [
+        {
+          "stage": "Building in 3D",
+          "atMs": 2016
+        },
+        {
+          "stage": "Ready",
+          "atMs": 20129
+        }
+      ],
+      "assetId": "gen_PdxAYGyvBLMP9RtW",
+      "url": "http://localhost:3001/api/generated/gen_PdxAYGyvBLMP9RtW.glb",
+      "glb": {
+        "bytes": 982700,
+        "meshes": 1,
+        "primitives": 1,
+        "vertices": 7254,
+        "triangles": 10403,
+        "materials": 1,
+        "textures": [
+          {
+            "mimeType": "image/png",
+            "bytes": 711464,
+            "width": 1024,
+            "height": 1024
+          }
+        ],
+        "boundingBox": [
+          0.754,
+          1,
+          0.538
+        ],
+        "extensions": []
+      },
+      "questOk": true,
+      "ok": true
+    },
+    {
+      "file": "03_hourglass_lamp.png",
+      "name": "03_hourglass_lamp",
+      "totalMs": 20128,
+      "stages": [
+        {
+          "stage": "Building in 3D",
+          "atMs": 2025
+        },
+        {
+          "stage": "Ready",
+          "atMs": 20128
+        }
+      ],
+      "assetId": "gen_xdLonXix5Rzy5XHZ",
+      "url": "http://localhost:3001/api/generated/gen_xdLonXix5Rzy5XHZ.glb",
+      "glb": {
+        "bytes": 1278280,
+        "meshes": 1,
+        "primitives": 1,
+        "vertices": 10129,
+        "triangles": 15238,
+        "materials": 1,
+        "textures": [
+          {
+            "mimeType": "image/png",
+            "bytes": 891480,
+            "width": 1024,
+            "height": 1024
+          }
+        ],
+        "boundingBox": [
+          0.518,
+          0.979,
+          0.519
+        ],
+        "extensions": []
+      },
+      "questOk": true,
+      "ok": true
+    },
+    {
+      "file": "04_cartoon_fish.png",
+      "name": "04_cartoon_fish",
+      "totalMs": 22151,
+      "stages": [
+        {
+          "stage": "Building in 3D",
+          "atMs": 2021
+        },
+        {
+          "stage": "Ready",
+          "atMs": 22149
+        }
+      ],
+      "assetId": "gen_xBOQW6bTIGx2NxxD",
+      "url": "http://localhost:3001/api/generated/gen_xBOQW6bTIGx2NxxD.glb",
+      "glb": {
+        "bytes": 1135900,
+        "meshes": 1,
+        "primitives": 1,
+        "vertices": 5066,
+        "triangles": 7976,
+        "materials": 1,
+        "textures": [
+          {
+            "mimeType": "image/png",
+            "bytes": 937512,
+            "width": 1024,
+            "height": 1024
+          }
+        ],
+        "boundingBox": [
+          0.814,
+          0.696,
+          1.003
+        ],
+        "extensions": []
+      },
+      "questOk": true,
+      "ok": true
+    },
+    {
+      "file": "05_car.png",
+      "name": "05_car",
+      "totalMs": 4048,
+      "stages": [
+        {
+          "stage": "Building in 3D",
+          "atMs": 2033
+        },
+        {
+          "stage": "Something went wrong",
+          "atMs": 4047
+        }
+      ],
+      "ok": false,
+      "error": "Today's free building time has run out. Ask a grown-up to switch to the other maker."
+    },
+    {
+      "file": "06_person.png",
+      "name": "06_person",
+      "totalMs": 2022,
+      "stages": [
+        {
+          "stage": "Something went wrong",
+          "atMs": 2022
+        }
+      ],
+      "ok": false,
+      "error": "Today's free building time has run out. Ask a grown-up to switch to the other maker."
+    }
+  ]
+}

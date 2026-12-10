@@ -1,0 +1,137 @@
+{
+  "startedAt": "2026-11-30T16:35:33.136Z",
+  "api": "http://localhost:3001",
+  "results": [
+    {
+      "file": "01_toy_robot.png",
+      "name": "01_toy_robot",
+      "ok": false,
+      "totalMs": 2068,
+      "stages": [],
+      "error": "GET /api/generate/jobs/job_THqaVNavSvhF -> 404: That job has finished or never existed."
+    },
+    {
+      "file": "02_treehouse.png",
+      "name": "02_treehouse",
+      "totalMs": 24148,
+      "stages": [
+        {
+          "stage": "Building in 3D",
+          "atMs": 2027
+        },
+        {
+          "stage": "Ready",
+          "atMs": 24148
+        }
+      ],
+      "assetId": "gen_lYAbB3i4M7xyU11x",
+      "url": "http://localhost:3001/api/generated/gen_lYAbB3i4M7xyU11x.glb",
+      "glb": {
+        "bytes": 985716,
+        "meshes": 1,
+        "primitives": 1,
+        "vertices": 7216,
+        "triangles": 10368,
+        "materials": 1,
+        "textures": [
+          {
+            "mimeType": "image/png",
+            "bytes": 715624,
+            "width": 1024,
+            "height": 1024
+          }
+        ],
+        "boundingBox": [
+          0.752,
+          1,
+          0.617
+        ],
+        "extensions": []
+      },
+      "questOk": true,
+      "ok": true
+    },
+    {
+      "file": "03_hourglass_lamp.png",
+      "name": "03_hourglass_lamp",
+      "totalMs": 20087,
+      "stages": [
+        {
+          "stage": "Building in 3D",
+          "atMs": 2009
+        },
+        {
+          "stage": "Ready",
+          "atMs": 20087
+        }
+      ],
+      "assetId": "gen_wJo8VRiegx2I4mYB",
+      "url": "http://localhost:3001/api/generated/gen_wJo8VRiegx2I4mYB.glb",
+      "glb": {
+        "bytes": 1228268,
+        "meshes": 1,
+        "primitives": 1,
+        "vertices": 6659,
+        "triangles": 10740,
+        "materials": 1,
+        "textures": [
+          {
+            "mimeType": "image/png",
+            "bytes": 964848,
+            "width": 1024,
+            "height": 1024
+          }
+        ],
+        "boundingBox": [
+          0.515,
+          1,
+          0.515
+        ],
+        "extensions": []
+      },
+      "questOk": true,
+      "ok": true
+    },
+    {
+      "file": "04_cartoon_fish.png",
+      "name": "04_cartoon_fish",
+      "totalMs": 26109,
+      "stages": [
+        {
+          "stage": "Building in 3D",
+          "atMs": 2013
+        },
+        {
+          "stage": "Ready",
+          "atMs": 26109
+        }
+      ],
+      "assetId": "gen_7CaekaGj4A4f3tVH",
+      "url": "http://localhost:3001/api/generated/gen_7CaekaGj4A4f3tVH.glb",
+      "glb": {
+        "bytes": 1223456,
+        "meshes": 1,
+        "primitives": 1,
+        "vertices": 7425,
+        "triangles": 11186,
+        "materials": 1,
+        "textures": [
+          {
+            "mimeType": "image/png",
+            "bytes": 939368,
+            "width": 1024,
+            "height": 1024
+          }
+        ],
+        "boundingBox": [
+          1.002,
+          0.74,
+          0.632
+        ],
+        "extensions": []
+      },
+      "questOk": true,
+      "ok": true
+    }
+  ]
+}

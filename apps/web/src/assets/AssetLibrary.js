@@ -13,6 +13,13 @@
 export const OBJECTS = [
   { id: 'car', name: 'Car', icon: '🚗', url: '/assets/objects/old_rusty_car.glb', type: 'object' },
   { id: 'person', name: 'Man', icon: '👨', url: '/assets/objects/low_poly_person.glb', type: 'object' },
+  // Animated (Survey / Walk / Run): stands, and walks when it's the player.
+  { id: 'fox', name: 'Fox', icon: '🦊', url: '/assets/objects/fox.glb', type: 'object' },
+  // Walk up to it as the player and press E to open the guide's chat.
+  {
+    id: 'guide', name: 'Guide', icon: '🧑‍🏫', url: '/assets/objects/low_poly_person.glb', type: 'object',
+    interaction: { label: 'Talk to the guide', action: { type: 'guide' } }
+  },
   //{ id: 'house', name: 'House', icon: '🏠', url: '/assets/objects/house.glb', type: 'object' },
   //{ id: 'rock', name: 'Rock', icon: '🪨', url: '/assets/objects/rock.glb', type: 'object' },
   //{ id: 'lamp', name: 'Lamp', icon: '💡', url: '/assets/objects/lamp.glb', type: 'object' },

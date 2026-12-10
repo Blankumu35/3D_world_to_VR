@@ -6,9 +6,15 @@
 export const KEY_BINDINGS = {
   forward: ['KeyW', 'ArrowUp'],
   backward: ['KeyS', 'ArrowDown'],
-  left: ['KeyA', 'ArrowLeft'],
-  right: ['KeyD', 'ArrowRight'],
-  running: ['ShiftLeft', 'ShiftRight']
+  // A / D step sideways; ← / → turn the character (and the camera behind it).
+  left: ['KeyA'],
+  right: ['KeyD'],
+  turnLeft: ['ArrowLeft'],
+  turnRight: ['ArrowRight'],
+  running: ['ShiftLeft', 'ShiftRight'],
+  // Tap for a small hop, hold to jump higher (up to the Player tab's
+  // "Jump height").
+  jump: ['Space']
 };
 
 /** Returns the movement action a key code maps to, or null if it's unbound. */

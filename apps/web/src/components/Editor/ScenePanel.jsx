@@ -1,21 +1,16 @@
-import React, { useRef } from 'react';
+import React from 'react';
 
 /**
  * ScenePanel
- * Name the world, start a new one, save it to a file, or open a saved file.
- * Saving and opening are done in App.jsx (via AppManager.serializeScene /
- * loadScene); this component only collects the input. `lastAutosave` is the
- * time of the last automatic save to this browser, shown so it's clear work
- * is being kept. "View in VR" opens ViewInVRDialog (via onViewInVR).
+ * Name the world, start a new one, save it, or open a saved one. "Save
+ * world" stores it on the world server ("My worlds"); "Open world" shows
+ * WorldsDialog with every saved world. App.jsx does the saving and opening;
+ * this component only collects the clicks. `lastSaved` is when this world
+ * was last saved; `lastAutosave` the last automatic save to this browser.
+ * "View in VR" opens ViewInVRDialog (via onViewInVR).
  */
-export function ScenePanel({ title, onTitleChange, onNew, onSave, onOpen, onViewInVR, lastAutosave, isBusy }) {
-  const fileInputRef = useRef(null);
-
-  const handleFileChange = (e) => {
-    const file = e.target.files?.[0];
-    e.target.value = ''; // so opening the same file twice still fires
-    if (file) onOpen(file);
-  };
+export function ScenePanel({ title, onTitleChange, onNew, onSave, onOpen, onViewInVR, lastSaved, lastAutosave, isBusy }) {
+  const time = (d) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
   return (
     <div style={panelStyle}>
@@ -34,22 +29,15 @@ export function ScenePanel({ title, onTitleChange, onNew, onSave, onOpen, onView
       <button style={buttonStyle} onClick={onSave} disabled={isBusy}>
         Save world
       </button>
-      <button style={buttonStyle} onClick={() => fileInputRef.current?.click()} disabled={isBusy}>
+      <button style={buttonStyle} onClick={onOpen} disabled={isBusy}>
         Open world
       </button>
       <button style={vrButtonStyle} onClick={onViewInVR} disabled={isBusy}>
         🥽 View in VR
       </button>
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept=".json,application/json"
-        onChange={handleFileChange}
-        style={{ display: 'none' }}
-      />
-      {lastAutosave && (
+      {(lastSaved || lastAutosave) && (
         <span style={statusStyle} aria-live="polite">
-          Autosaved {lastAutosave.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+          {lastSaved ? `Saved ${time(lastSaved)}` : `Autosaved ${time(lastAutosave)}`}
         </span>
       )}
     </div>
