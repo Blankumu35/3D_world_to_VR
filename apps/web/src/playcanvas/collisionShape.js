@@ -40,7 +40,7 @@ const READERS = {
   [pc.TYPE_UINT8]: [1, (dv, o) => dv.getUint8(o), 255]
 };
 
-function readPositions(mesh) {
+export function readPositions(mesh) {
   const vb = mesh.vertexBuffer;
   const storage = vb?.storage;
   const el = vb?.format?.elements?.find((e) => e.name === pc.SEMANTIC_POSITION);
@@ -63,7 +63,7 @@ function readPositions(mesh) {
   return out;
 }
 
-function readIndices(mesh) {
+export function readIndices(mesh) {
   const ib = mesh.indexBuffer?.[0];
   const storage = ib?.storage;
   if (!storage) return null;
@@ -97,7 +97,7 @@ export function collectTriangles(entity, skip = null) {
 
   entity.findComponents('render').forEach((render) => {
     render.meshInstances.forEach((mi) => {
-      if (skip?.(mi)) return;
+      if (skip?.(mi) || !mi.visible) return; // hidden: everything in it was taken out
       const mesh = mi.mesh;
       const positions = mi.skinInstance ? null : readPositions(mesh);
       const n = positions ? positions.length / 3 : 0;

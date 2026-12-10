@@ -36,7 +36,6 @@ const EXAMPLES = ['a purple dragon', 'a treehouse', 'a red rocket'];
  * @param {boolean} disabled - e.g. while a world is loading
  */
 export function PromptPanel({ onCreated, disabled }) {
-  const [open, setOpen] = useState(true);
   const [mode, setMode] = useState('text'); // 'text' | 'image'
   const [prompt, setPrompt] = useState('');
   const [picture, setPicture] = useState(null); // data: URL
@@ -122,22 +121,9 @@ export function PromptPanel({ onCreated, disabled }) {
     }
   };
 
-  if (!open) {
-    return (
-      <button style={collapsedStyle} onClick={() => setOpen(true)}>
-        ✨ Make something new
-      </button>
-    );
-  }
-
   return (
     <div style={panelStyle}>
-      <div style={{ ...rowStyle, justifyContent: 'space-between', marginBottom: 10 }}>
-        <span style={titleStyle}>✨ Make something new</span>
-        <button style={iconButtonStyle} onClick={() => setOpen(false)} aria-label="Hide">
-          –
-        </button>
-      </div>
+      <p style={introStyle}>Describe something, or give a picture, and the computer makes it in 3D.</p>
 
       <form onSubmit={handleMake}>
         {/* ---- Words or a picture ---- */}
@@ -276,53 +262,10 @@ export function PromptPanel({ onCreated, disabled }) {
 
 // ---- Styles (same card look as AssetLibraryPanel, bottom-left) ----
 
-const panelStyle = {
-  position: 'absolute',
-  left: '20px',
-  bottom: '20px',
-  width: '260px',
-  maxHeight: 'calc(100vh - 420px)',
-  minHeight: 0,
-  overflowY: 'auto',
-  background: 'rgba(255, 255, 255, 0.96)',
-  padding: '14px 16px',
-  borderRadius: '12px',
-  boxShadow: '0 4px 20px rgba(0,0,0,0.15)',
-  zIndex: 10,
-  fontFamily: 'system-ui, sans-serif',
-  color: TEXT
-};
+// Sits in the left column's "Make" tab (see App's layout).
+const panelStyle = { fontFamily: 'system-ui, sans-serif', color: TEXT };
 
-const collapsedStyle = {
-  position: 'absolute',
-  left: '20px',
-  bottom: '20px',
-  padding: '12px 16px',
-  fontSize: '14px',
-  fontWeight: 700,
-  borderRadius: '12px',
-  border: 'none',
-  background: BLUE,
-  color: '#fff',
-  boxShadow: '0 4px 20px rgba(0,0,0,0.2)',
-  cursor: 'pointer',
-  zIndex: 10,
-  fontFamily: 'system-ui, sans-serif'
-};
-
-const titleStyle = { fontSize: '15px', fontWeight: 800 };
-
-const iconButtonStyle = {
-  width: 28,
-  height: 28,
-  borderRadius: 6,
-  border: `1px solid ${BORDER}`,
-  background: SURFACE,
-  color: TEXT,
-  cursor: 'pointer',
-  fontSize: 16,
-  lineHeight: 1
-};
+const introStyle = { fontSize: '12px', color: MUTED, margin: '0 0 12px', lineHeight: 1.5 };
 
 const inputStyle = {
   width: '100%',
@@ -412,4 +355,4 @@ const creationNameStyle = {
   whiteSpace: 'nowrap'
 };
 
-export default PromptPanel;
+export default PromptPanel;

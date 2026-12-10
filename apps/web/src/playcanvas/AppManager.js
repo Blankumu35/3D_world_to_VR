@@ -9,6 +9,7 @@ import {
   ENVIRONMENT_DETAIL
 } from './collisionShape.js';
 import { rasterize } from './heightColumns.js';
+import { raycastEnvironment, selectPart, buildPartEntity, removeFromEnvironment, PART_REACH } from './environmentParts.js';
 import { validateScene } from '../../../../shared/scene/validateScene.js';
 import { migrateScene, CURRENT_SCENE_VERSION } from '../../../../shared/scene/migrate.js';
 
@@ -184,6 +185,34 @@ const STEP_SHARE = 0.25;
 const FLOOR_Y = 0;
 // Height of the free-look viewpoint's eye above its "feet".
 const VIEWPOINT_EYE_HEIGHT = 1.6;
+// Vehicles (m/s, m/s², degrees per second). Steering turns faster the
+// faster it goes, up to full lock at steerFullSpeed; reversing flips it, as
+// in a real car. Flying (and riding) can turn slowly on the spot (minGrip).
+const VEHICLE = {
+  drive: { maxSpeed: 9, boostSpeed: 14, reverseSpeed: 3.5, accel: 6, brake: 14, coastDrag: 1.2, steerRate: 90, steerFullSpeed: 4 },
+  ride: { maxSpeed: 5, boostSpeed: 9, reverseSpeed: 1.5, accel: 5, brake: 10, coastDrag: 2, steerRate: 120, steerFullSpeed: 1.5, minGrip: 0.4 },
+  fly: { maxSpeed: 14, boostSpeed: 24, reverseSpeed: 3, accel: 5, brake: 8, coastDrag: 0.6, steerRate: 70, steerFullSpeed: 6, minGrip: 0.4, climbRate: 5 }
+};
+export const VEHICLE_MODES = ['drive', 'ride', 'fly'];
+
+// Top speeds (m/s) the Player tab's "Top speed" slider runs between, with
+// named stops. Characters start at an ordinary run; vehicles at their usual
+// boosted speed. Tapping Shift again and again builds up to the top speed.
+export const SPEED_RANGES = {
+  character: { min: 7, max: 250, stops: [['Normal', 7], ['Athlete', 12], ['Superhero', 60], ['Flash', 250]] },
+  drive: { min: 14, max: 300, stops: [['Normal', 14], ['Race car', 90], ['Flash', 300]] },
+  ride: { min: 9, max: 250, stops: [['Normal', 9], ['Racehorse', 20], ['Superhero', 60], ['Flash', 250]] },
+  fly: { min: 24, max: 300, stops: [['Normal', 24], ['Jet', 120], ['Flash', 300]] }
+};
+// "Pick-up": how quickly speed builds (and how much each Shift tap adds).
+export const PICKUP_RANGE = { min: 0.25, max: 4 };
+const BOOST_PER_TAP = 0.15; // share of the way to top speed, at pick-up 1
+const BOOST_HOLD = 0.5; // seconds after a tap before the boost starts fading
+const BOOST_FADE = 0.35; // per second
+const MAX_SUBSTEPS = 80;
+const VEHICLE_REACH = 1.2; // how close a character must be to a vehicle's side to get in
+const FLY_CEILING = 150; // metres
+const PART_PICK_COLOR = new pc.Color(1, 0.55, 0.1);
 
 const SELECTION_COLOR = new pc.Color(1, 0.78, 0.2);
 const RAY_COLOR_OK = new pc.Color(0.35, 0.8, 1);
@@ -222,6 +251,7 @@ export class AppManager {
      *   assetRef: { source: string, id: string } | null, // null = can't be saved
      *   localSource: File | Blob | string | null, // only while assetRef is null
      *   animation: { names, idle, walk, run, current } | null, // rigged models only
+     *   vehicle: boolean, // characters can get in and drive it
      *   interactable: { label: string, action: object } | null
      * }>}
      */
@@ -241,7 +271,7 @@ export class AppManager {
     this.activePlayerId = null;
     this.playerView = 'third-person'; // 'normal' | 'third-person' | 'first-person'
 
-    this.orbit = { yaw: 25, pitch: -20, dist: 8 };
+    this.orbit = { yaw: 25, pitch: -20, dist: 10 };
     this.orbitTarget = new pc.Vec3(0, 1, 0);
 
     // When set, the camera "stands" at this fixed point (e.g. the centre of
@@ -257,6 +287,10 @@ export class AppManager {
     // per frame. Speeds are in world units/second.
     this.walkSpeed = 3;
     this.runSpeed = 7;
+    // Built up by tapping Shift again and again: 0 (none) to 1 (top speed).
+    this.boost = { level: 0, sinceTap: Infinity };
+    this.onSpeedChange = null;
+    this.lastSpeedReport = 0;
     this.characterRadius = CHARACTER_RADIUS;
     this.moveInput = {
       forward: false,
@@ -266,7 +300,8 @@ export class AppManager {
       running: false,
       turnLeft: false, // ← arrow
       turnRight: false, // → arrow
-      jump: false // Space
+      jump: false, // Space
+      descend: false // C (flying)
     };
     // Current ground velocity (world units/s). Input sets a target and this
     // eases towards it, so starts, stops and changes of direction are smooth.
@@ -282,6 +317,12 @@ export class AppManager {
     this.padJumpWasDown = false;
     this.turnSpeed = 150; // degrees per second, for ← / →
     this.stepHeight = STEP_HEIGHT; // set per frame from the walker's height
+    // Set while a character is driving a vehicle: { vehicleId, driverId, speed }.
+    this.driving = null;
+    this.onDrivingChange = null;
+    // Set while picking something to take out of an environment.
+    this.partPick = null;
+    this.onPartPickChange = null;
 
     this.pointer = {
       down: false,
@@ -377,7 +418,9 @@ export class AppManager {
 
     // Fill/resolution must be set before start(), or the first frame renders
     // at the default canvas size.
-    this.app.setCanvasFillMode(pc.FILLMODE_FILL_WINDOW);
+    // The canvas fills its own box in the page (between the side panels),
+    // not the whole window; resizeHandler keeps the drawing size matched.
+    this.app.setCanvasFillMode(pc.FILLMODE_NONE);
     this.app.setCanvasResolution(pc.RESOLUTION_AUTO);
 
     this.camera = new pc.Entity('MainCamera', this.app);
@@ -413,12 +456,16 @@ export class AppManager {
     groundMat.update();
     this.ground.render.meshInstances[0].material = groundMat;
     this.app.root.addChild(this.ground);
-    this.ground.setLocalScale(60, 1, 60);
+    this.ground.setLocalScale(120, 1, 120);
 
     this.resizeHandler = () => {
-      if (this.app) this.app.resizeCanvas();
+      if (this.app && this.canvas.clientWidth && this.canvas.clientHeight) this.app.updateCanvasSize();
     };
     window.addEventListener('resize', this.resizeHandler);
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(this.resizeHandler);
+      this.resizeObserver.observe(this.canvas);
+    }
 
     this.attachPointerHandlers();
     this.attachInteractionKey();
@@ -430,6 +477,7 @@ export class AppManager {
       this.stepCharacterMovement(dt);
       this.updateAnimations();
       this.drawSelectionOutline();
+      this.drawPartPick();
       this.updateInteractionPrompt();
       // Keeps the skybox "infinitely far away" by re-centring it on the
       // camera every frame instead of letting the camera move away from it.
@@ -440,6 +488,7 @@ export class AppManager {
 
     this.applyLighting();
     this.app.start();
+    this.resizeHandler();
   }
 
   // ------------------------------------------------------------------
@@ -922,6 +971,7 @@ export class AppManager {
    */
   setActivePlayer(assetId) {
     if (!this.entities.has(assetId)) return false;
+    if (this.driving && this.driving.vehicleId !== assetId) this.exitVehicle({ becomePlayer: false, force: true });
     this.activePlayerId = assetId;
     // Start with the camera behind it, looking the way it faces, so W goes
     // "into" the screen.
@@ -937,6 +987,7 @@ export class AppManager {
   /** Stop controlling any object; movement goes back to the free-look camera. */
   clearActivePlayer() {
     if (!this.activePlayerId) return;
+    if (this.driving) this.exitVehicle({ becomePlayer: false, force: true });
     // Keep the camera exactly where it ended up (e.g. mid-chase-cam)
     // instead of snapping back to wherever the free-look camera was left
     // before player mode started.
@@ -969,6 +1020,7 @@ export class AppManager {
     if (partial.jump && !this.moveInput.jump) {
       this.jumpRequested = true;
     }
+    if (partial.running && !this.moveInput.running) this.tapBoost();
     Object.assign(this.moveInput, partial);
   }
 
@@ -1019,11 +1071,14 @@ export class AppManager {
     let turn = (i.turnRight ? 1 : 0) - (i.turnLeft ? 1 : 0);
     let running = i.running;
     let jumpHeld = i.jump;
+    const descendHeld = !!i.descend;
     const pad = this.readGamepad();
     if (pad) {
       turn += pad.x; // left stick sideways turns, like ←/→
       z += pad.z;
       running = running || pad.run;
+      if (pad.run && !this.padRunWasDown) this.tapBoost();
+      this.padRunWasDown = pad.run;
       jumpHeld = jumpHeld || pad.jump;
       if (pad.jump && !this.padJumpWasDown) this.jumpRequested = true;
       this.padJumpWasDown = pad.jump;
@@ -1033,7 +1088,7 @@ export class AppManager {
       x /= len;
       z /= len;
     }
-    return { x, z, turn: pc.math.clamp(turn, -1, 1), running, jumpHeld };
+    return { x, z, turn: pc.math.clamp(turn, -1, 1), running, jumpHeld, descendHeld };
   }
 
   /**
@@ -1050,9 +1105,109 @@ export class AppManager {
    * standing position at the camera's present location, so "walk" works
    * immediately rather than requiring viewFromCenter() first.
    */
+  // ------------------------------------------------------------------
+  // Speed: each object can have its own top speed and pick-up (saved with
+  // the world). Tapping Shift again and again builds a boost towards the
+  // top speed; stop tapping and it fades back.
+  // ------------------------------------------------------------------
+
+  setSpeedChangeHandler(fn) {
+    this.onSpeedChange = fn;
+  }
+
+  /** Which speed range an object uses: its vehicle mode, or 'character'. */
+  speedKind(record) {
+    return (record?.vehicle && SPEED_RANGES[record.vehicle] && record.vehicle) || 'character';
+  }
+
+  /** An object's top speed (m/s) and pick-up, with the defaults filled in. */
+  getMovement(assetId) {
+    const record = this.entities.get(assetId);
+    if (!record) return null;
+    const kind = this.speedKind(record);
+    const range = SPEED_RANGES[kind];
+    const m = record.movement || {};
+    return {
+      kind,
+      topSpeed: pc.math.clamp(m.topSpeed ?? range.min, range.min, range.max),
+      pickup: pc.math.clamp(m.pickup ?? 1, PICKUP_RANGE.min, PICKUP_RANGE.max),
+      custom: !!record.movement
+    };
+  }
+
+  setMovement(assetId, { topSpeed, pickup } = {}) {
+    const record = this.entities.get(assetId);
+    if (!record || record.type === 'environment') return false;
+    const now = this.getMovement(assetId);
+    record.movement = {
+      topSpeed: Number.isFinite(topSpeed) ? topSpeed : now.topSpeed,
+      pickup: Number.isFinite(pickup) ? pickup : now.pickup
+    };
+    return true;
+  }
+
+  /** What's moving now: the vehicle being driven, the player, or nothing (the viewpoint). */
+  moverMovement() {
+    const id = this.driving?.vehicleId || this.activePlayerId;
+    return (id && this.getMovement(id)) || { kind: 'character', topSpeed: SPEED_RANGES.character.min, pickup: 1 };
+  }
+
+  /** A Shift press: a kick of boost. */
+  tapBoost() {
+    const { pickup } = this.moverMovement();
+    this.boost.level = Math.min(1, this.boost.level + BOOST_PER_TAP * pickup);
+    this.boost.sinceTap = 0;
+  }
+
+  /** Fades the boost once the taps stop, and quickly if it isn't going anywhere. */
+  fadeBoost(dt, going) {
+    const b = this.boost;
+    b.sinceTap += dt;
+    if (!going) b.level = Math.max(0, b.level - BOOST_FADE * 4 * dt);
+    else if (b.sinceTap > BOOST_HOLD) b.level = Math.max(0, b.level - BOOST_FADE * dt);
+  }
+
+  /**
+   * Keeps movers inside the world: the ground plane, or the places in it if
+   * they're bigger. Returns true if it had to stop at the edge (so Flash
+   * speed can't run off into the sky).
+   */
+  clampToWorld(pos, margin = 0) {
+    let half = { minX: -30, maxX: 30, minZ: -30, maxZ: 30 };
+    const g = this.ground?.getLocalScale();
+    if (g) half = { minX: -g.x / 2, maxX: g.x / 2, minZ: -g.z / 2, maxZ: g.z / 2 };
+    this.entities.forEach((record) => {
+      if (record.type !== 'environment') return;
+      const box = this.getWorldAabb(record.entity);
+      if (!box) return;
+      half.minX = Math.min(half.minX, box.center.x - box.halfExtents.x);
+      half.maxX = Math.max(half.maxX, box.center.x + box.halfExtents.x);
+      half.minZ = Math.min(half.minZ, box.center.z - box.halfExtents.z);
+      half.maxZ = Math.max(half.maxZ, box.center.z + box.halfExtents.z);
+    });
+    const x = pc.math.clamp(pos.x, half.minX + margin, half.maxX - margin);
+    const z = pc.math.clamp(pos.z, half.minZ + margin, half.maxZ - margin);
+    const hit = x !== pos.x || z !== pos.z;
+    pos.x = x;
+    pos.z = z;
+    return hit;
+  }
+
+  /** Tells the UI how fast the player is going, a few times a second. */
+  reportSpeed(speed) {
+    const now = performance.now();
+    if (!this.onSpeedChange || now - this.lastSpeedReport < 120) return;
+    this.lastSpeedReport = now;
+    this.onSpeedChange({ speed: Math.abs(speed), boost: this.boost.level });
+  }
+
   stepCharacterMovement(dt) {
     if (this.isInVR()) return; // VR moves by teleport instead
     dt = Math.min(dt, 0.05); // a long frame (tab switch) mustn't fling the character
+    if (this.driving) {
+      this.stepVehicle(dt);
+      return;
+    }
 
     const input = this.readMoveInput();
     const playerRecord = this.activePlayerId && this.entities.get(this.activePlayerId);
@@ -1086,14 +1241,19 @@ export class AppManager {
     // Right-hand "right" vector for a Y-up world: cross(forward, up).
     const right = new pc.Vec3(-forward.z, 0, forward.x);
 
-    // Wanted velocity, scaled by how far the stick is pushed. Backing up is
-    // slower (BACKWARD_SPEED) and never a run.
-    const speed = input.running ? this.runSpeed : this.walkSpeed;
+    // Wanted velocity, scaled by how far the stick is pushed. Holding Shift
+    // runs; tapping it again and again builds towards the top speed.
+    // Backing up is slower (BACKWARD_SPEED) and never a run.
+    const movement = this.moverMovement();
+    this.fadeBoost(dt, input.z > 0 || input.x !== 0);
+    let speed = input.running ? this.runSpeed : this.walkSpeed;
+    if (this.boost.level > 0) speed = Math.max(speed, this.runSpeed + this.boost.level * (movement.topSpeed - this.runSpeed));
     const along = input.z * (input.z >= 0 ? speed : this.walkSpeed * BACKWARD_SPEED);
     const side = input.x * speed;
     const want = new pc.Vec3(right.x * side + forward.x * along, 0, right.z * side + forward.z * along);
-    // Ease towards it: about 0.1 s to get going, a little longer to stop.
-    const k = 1 - Math.exp(-(want.lengthSq() > 0 ? 12 : 9) * dt);
+    // Ease towards it: about 0.1 s to get going (sooner or later with the
+    // pick-up setting), a little longer to stop.
+    const k = 1 - Math.exp(-(want.lengthSq() > 0 ? 12 * movement.pickup : 9) * dt);
     this.moveVelocity.x += (want.x - this.moveVelocity.x) * k;
     this.moveVelocity.z += (want.z - this.moveVelocity.z) * k;
     if (want.lengthSq() === 0 && this.moveVelocity.lengthSq() < 0.0004) this.moveVelocity.set(0, 0, 0);
@@ -1133,11 +1293,19 @@ export class AppManager {
     // (their real shape, see collisionShape.js), so it can walk under
     // nothing and over low things, and jump past or onto anything.
     if (moving) {
+      // In small steps, so even at Flash speed it can't jump through a wall.
       const step = this.moveVelocity.clone().mulScalar(dt);
-      const next = this.resolveMove(pos.x, pos.z, step, excludeId, feet, feet + body.height);
-      pos.x = next.x;
-      pos.z = next.z;
+      const n = Math.min(MAX_SUBSTEPS, Math.max(1, Math.ceil(step.length() / (this.characterRadius * 0.5))));
+      step.mulScalar(1 / n);
+      for (let i = 0; i < n; i++) {
+        const next = this.resolveMove(pos.x, pos.z, step, excludeId, feet, feet + body.height);
+        if (next.x === pos.x && next.z === pos.z) break;
+        pos.x = next.x;
+        pos.z = next.z;
+      }
+      if (this.clampToWorld(pos, this.characterRadius)) this.boost.level = 0;
     }
+    this.reportSpeed(Math.hypot(this.moveVelocity.x, this.moveVelocity.z));
 
     // Vertical: jumping, standing on tops, stepping up small ledges and
     // falling off edges.
@@ -1330,7 +1498,8 @@ export class AppManager {
    */
   forEachColumnNear(x, z, excludeId, visit, r = this.characterRadius) {
     this.entities.forEach((record, id) => {
-      if (id === excludeId) return;
+      // Hidden (a driver inside a car), or riding on top of what's moving.
+      if (id === excludeId || !record.entity.enabled || id === this.driving?.driverId) return;
       if (record.type !== 'environment') {
         // Quick skip for objects nowhere near (environments are everywhere).
         const box = this.getWorldAabb(record.entity);
@@ -1399,11 +1568,11 @@ export class AppManager {
   }
 
   /** True if something at (x, z) is in the way of a body from `feet` to `head`. */
-  isBlockedAt(x, z, feet, head, excludeId) {
+  isBlockedAt(x, z, feet, head, excludeId, radius = this.characterRadius) {
     let blocked = false;
     this.forEachColumnNear(x, z, excludeId, (bottom, top) => {
       if (top > feet + this.stepHeight && bottom < head) blocked = true;
-    });
+    }, radius);
     return blocked;
   }
 
@@ -1539,33 +1708,54 @@ export class AppManager {
 
   /** Called once per frame from the update loop. */
   updateInteractionPrompt() {
-    const pos = this.getCharacterPosition();
-    let nearestId = null;
-    let nearestDist = this.interactRadius;
-
-    this.entities.forEach((record, id) => {
-      // Can't interact with whatever you're currently embodying.
-      if (!record.interactable || id === this.activePlayerId) return;
-      const box = this.getWorldAabb(record.entity);
-      const center = box ? box.center : record.entity.getPosition();
-      const dist = Math.hypot(pos.x - center.x, pos.z - center.z);
-      if (dist < nearestDist) {
-        nearestDist = dist;
-        nearestId = id;
+    // Vehicles first: get out while driving, or get in when standing next
+    // to one as a character.
+    let prompt = null;
+    if (this.driving) {
+      const v = this.entities.get(this.driving.vehicleId);
+      const name = v?.name || 'vehicle';
+      if (this.isAirborne()) prompt = { kind: 'land', id: this.driving.vehicleId, label: `Land (hold C) to get out of the ${name}` };
+      else prompt = { kind: 'exit', id: this.driving.vehicleId, label: this.driving.mode === 'ride' ? `Get off the ${name}` : `Get out of the ${name}` };
+    } else if (this.activePlayerId) {
+      const vehicleId = this.nearbyVehicle();
+      if (vehicleId) {
+        const v = this.entities.get(vehicleId);
+        prompt = { kind: 'enter', id: vehicleId, label: v.vehicle === 'ride' ? `Get on the ${v.name}` : `Get in the ${v.name}` };
       }
-    });
+    }
 
-    if (nearestId === this.activeInteractableId) return;
-    this.activeInteractableId = nearestId;
-    if (!this.onInteractionPromptChange) return;
-    const record = nearestId && this.entities.get(nearestId);
-    this.onInteractionPromptChange(
-      record ? { id: nearestId, label: record.interactable.label } : null
-    );
+    if (!prompt) {
+      const pos = this.getCharacterPosition();
+      let nearestId = null;
+      let nearestDist = this.interactRadius;
+      this.entities.forEach((record, id) => {
+        // Can't interact with whatever you're currently embodying.
+        if (!record.interactable || id === this.activePlayerId) return;
+        const box = this.getWorldAabb(record.entity);
+        const center = box ? box.center : record.entity.getPosition();
+        const dist = Math.hypot(pos.x - center.x, pos.z - center.z);
+        if (dist < nearestDist) {
+          nearestDist = dist;
+          nearestId = id;
+        }
+      });
+      if (nearestId) prompt = { kind: 'interact', id: nearestId, label: this.entities.get(nearestId).interactable.label };
+    }
+
+    const key = prompt ? `${prompt.kind}:${prompt.id}:${prompt.label}` : null;
+    if (key === this.activePromptKey) return;
+    this.activePromptKey = key;
+    this.activePrompt = prompt;
+    this.activeInteractableId = prompt?.kind === 'interact' ? prompt.id : null;
+    this.onInteractionPromptChange?.(prompt ? { id: prompt.id, label: prompt.label, waiting: prompt.kind === 'land' } : null);
   }
 
   /** Fires the nearest in-range interactable's callback, if any. */
   triggerInteraction() {
+    const prompt = this.activePrompt;
+    if (prompt?.kind === 'enter') return this.enterVehicle(prompt.id);
+    if (prompt?.kind === 'exit') return this.exitVehicle();
+    if (prompt?.kind === 'land') return false;
     if (!this.activeInteractableId) return false;
     const record = this.entities.get(this.activeInteractableId);
     if (!record?.interactable) return false;
@@ -1603,8 +1793,9 @@ export class AppManager {
       this.pointer.lastX = e.clientX;
       this.pointer.lastY = e.clientY;
 
-      // The viewer never selects: every drag just looks around.
-      const hitId = this.readOnly ? null : this.pickEntityAt(x, y);
+      // The viewer never selects: every drag just looks around. While
+      // picking something in an environment, a click picks instead.
+      const hitId = this.readOnly || this.partPick ? null : this.pickEntityAt(x, y);
 
       if (hitId) {
         this.selectEntity(hitId);
@@ -1659,7 +1850,12 @@ export class AppManager {
 
     this.onPointerUp = (e) => {
       if (this.pointer.mode === 'orbit' && !this.pointer.moved && !this.readOnly) {
-        this.selectEntity(null);
+        if (this.partPick) {
+          const { x, y } = this.canvasCoords(e);
+          this.pickPartAt(x, y);
+        } else {
+          this.selectEntity(null);
+        }
       }
       this.pointer.down = false;
       this.pointer.mode = null;
@@ -1788,7 +1984,7 @@ export class AppManager {
   drawSelectionOutline() {
     if (!this.selectedId || !this.app) return;
     const record = this.entities.get(this.selectedId);
-    if (!record) return;
+    if (!record || !record.entity.enabled) return; // hidden: a driver inside a car
 
     // A box that turns with the object and hugs its own shape; animated
     // models fall back to the world-aligned box around their current pose.
@@ -1817,6 +2013,7 @@ export class AppManager {
 
   selectEntity(assetId) {
     if (this.selectedId === assetId) return;
+    if (this.partPick && assetId !== this.partPick.envId) this.cancelPartPicking();
     this.selectedId = assetId;
     this.onSelectionChange?.(assetId ? this.getTransform(assetId) : null);
   }
@@ -1843,7 +2040,12 @@ export class AppManager {
       // 'local') and whether it moves, for "Make it move" in TransformPanel.
       source: record.assetRef?.source || 'local',
       assetId: record.assetRef?.id || null,
-      animated: !!record.animation
+      animated: !!record.animation,
+      vehicle: record.vehicle || null,
+      driving: this.driving?.vehicleId === assetId,
+      // Taken out of an environment: can't be kept in My things (its model is the whole place).
+      isPart: !!record.part,
+      flipped: !!record.part?.flip
     };
   }
 
@@ -1916,7 +2118,7 @@ export class AppManager {
    */
   getSaveInfo(assetId) {
     const record = this.entities.get(assetId);
-    if (!record) return null;
+    if (!record || record.part) return null;
     return {
       name: record.name || assetId,
       type: record.type === 'environment' ? 'environment' : 'object',
@@ -2033,6 +2235,11 @@ export class AppManager {
         else if (moving) want = (fast && anim.run) || anim.walk || anim.idle;
       }
       this.playClip(record.entity, anim, want);
+      // Legs go faster when it's going faster than a normal run (up to 3×).
+      if (record.entity.anim) {
+        const legs = id === this.activePlayerId && want === anim.run ? pc.math.clamp(groundSpeed / this.runSpeed, 1, 3) : 1;
+        if (Math.abs(record.entity.anim.speed - legs) > 0.01) record.entity.anim.speed = legs;
+      }
     });
   }
 
@@ -2091,6 +2298,476 @@ export class AppManager {
     return maxDist;
   }
 
+  // ------------------------------------------------------------------
+  // Vehicles: a character walks up to anything marked as a vehicle and
+  // presses E. "drive" and "fly" put it inside (hidden); "ride" sits it on
+  // top. The vehicle becomes the player until E again lets the character
+  // out beside it.
+  // ------------------------------------------------------------------
+
+  setDrivingChangeHandler(fn) {
+    this.onDrivingChange = fn;
+  }
+
+  /**
+   * How characters use an object: 'drive', 'ride', 'fly', or null for not
+   * a vehicle (true means 'drive', as older worlds saved it). Saved with
+   * the world.
+   */
+  setVehicle(assetId, mode) {
+    const record = this.entities.get(assetId);
+    if (!record || record.type === 'environment') return false;
+    const next = mode === true ? 'drive' : VEHICLE_MODES.includes(mode) ? mode : null;
+    if (this.driving?.vehicleId === assetId && next !== record.vehicle) this.exitVehicle({ force: true });
+    record.vehicle = next;
+    this.emitTransform(assetId);
+    this.emitEntitiesChange();
+    return true;
+  }
+
+  /**
+   * A vehicle's footprint: its centre, which way is forward (its +Z,
+   * turned with it), half its width and half its length, measured along
+   * the way it faces so it's right however the model was built.
+   */
+  vehicleShape(record) {
+    const ry = record.rotation[1] * pc.math.DEG_TO_RAD;
+    const forward = new pc.Vec3(Math.sin(ry), 0, Math.cos(ry));
+    const right = new pc.Vec3(-forward.z, 0, forward.x);
+    let points = orientedCorners(record.entity, (mi) => this.groundSheets(record.entity)?.has(mi));
+    if (!points) {
+      const { center: c, halfExtents: h } = this.getWorldAabb(record.entity);
+      points = [-1, 1].flatMap((sx) => [-1, 1].map((sz) => new pc.Vec3(c.x + sx * h.x, c.y, c.z + sz * h.z)));
+    }
+    let minA = Infinity, maxA = -Infinity, minB = Infinity, maxB = -Infinity;
+    for (const p of points) {
+      const a = p.x * forward.x + p.z * forward.z;
+      const b = p.x * right.x + p.z * right.z;
+      minA = Math.min(minA, a);
+      maxA = Math.max(maxA, a);
+      minB = Math.min(minB, b);
+      maxB = Math.max(maxB, b);
+    }
+    const midA = (minA + maxA) / 2;
+    const midB = (minB + maxB) / 2;
+    return {
+      cx: forward.x * midA + right.x * midB,
+      cz: forward.z * midA + right.z * midB,
+      forward,
+      halfLength: (maxA - minA) / 2,
+      halfWidth: (maxB - minB) / 2
+    };
+  }
+
+  /** The id of a vehicle the player is standing next to, or null. */
+  nearbyVehicle() {
+    const pos = this.getCharacterPosition();
+    let best = null;
+    let bestDist = VEHICLE_REACH;
+    this.entities.forEach((record, id) => {
+      if (!record.vehicle || id === this.activePlayerId || !record.entity.enabled) return;
+      const v = this.vehicleShape(record);
+      // Distance from the player to the vehicle's footprint rectangle.
+      const dx = pos.x - v.cx;
+      const dz = pos.z - v.cz;
+      const along = dx * v.forward.x + dz * v.forward.z;
+      const across = dx * -v.forward.z + dz * v.forward.x;
+      const outA = Math.max(0, Math.abs(along) - v.halfLength);
+      const outB = Math.max(0, Math.abs(across) - v.halfWidth);
+      const dist = Math.hypot(outA, outB) - this.characterRadius;
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = id;
+      }
+    });
+    return best;
+  }
+
+  /** How high above its feet a rider sits: the top of the vehicle at its middle. */
+  seatHeight(record) {
+    const v = this.vehicleShape(record);
+    const body = this.playerBody(record);
+    const o = record.entity.getPosition();
+    const feet = o.y - body.feetOffset;
+    let top = -Infinity;
+    const cols = this.getCollisionShape(record);
+    if (cols) forEachSpanInCircle(cols, v.cx - o.x, v.cz - o.z, 0.25, (lo, hi) => (top = Math.max(top, o.y + hi)));
+    if (!Number.isFinite(top)) top = feet + body.height;
+    return top - feet;
+  }
+
+  enterVehicle(vehicleId) {
+    const vehicle = this.entities.get(vehicleId);
+    const driverId = this.activePlayerId;
+    const driver = driverId && this.entities.get(driverId);
+    if (!vehicle?.vehicle || !driver || this.driving) return false;
+    const mode = vehicle.vehicle;
+    this.driving = { vehicleId, driverId, mode, speed: 0 };
+    this.boost.level = 0;
+    if (mode === 'ride') {
+      const seat = this.seatHeight(vehicle);
+      const riderHeight = this.playerBody(driver).height;
+      this.driving.seat = seat - Math.min(0.3 * riderHeight, 0.4 * seat); // sit down into it a little
+    } else {
+      driver.entity.enabled = false; // inside
+    }
+    this.activePlayerId = vehicleId;
+    this.orbit.yaw = vehicle.rotation[1] + 180; // camera behind it
+    this.vertical = null;
+    this.moveVelocity.set(0, 0, 0);
+    this.placeRider();
+    this.onPlayerChange?.(vehicleId);
+    this.onDrivingChange?.({ vehicleId, vehicleName: vehicle.name, driverName: driver.name, mode });
+    this.emitEntitiesChange();
+    this.updateCamera();
+    return true;
+  }
+
+  /** True while a flying vehicle is up in the air. */
+  isAirborne() {
+    const d = this.driving;
+    if (d?.mode !== 'fly') return false;
+    const record = this.entities.get(d.vehicleId);
+    const body = this.playerBody(record);
+    const feet = record.entity.getPosition().y - body.feetOffset;
+    const v = this.vehicleShape(record);
+    return feet - this.groundBelow(v.cx, v.cz, feet, d.vehicleId) > 0.15;
+  }
+
+  /**
+   * Lets the character out at the driver's side (the left), or the right,
+   * back or front if that's blocked, facing the way the vehicle faces. Not
+   * while flying (land first) unless forced (the vehicle is being removed).
+   * becomePlayer: false when something else is about to become the player.
+   */
+  exitVehicle({ becomePlayer = true, force = false } = {}) {
+    if (!this.driving) return false;
+    if (!force && this.isAirborne()) return false;
+    const { vehicleId, driverId } = this.driving;
+    const vehicle = this.entities.get(vehicleId);
+    const driver = this.entities.get(driverId);
+    this.stopDriving();
+    if (!driver) return true;
+
+    driver.entity.enabled = true;
+    if (vehicle) {
+      const v = this.vehicleShape(vehicle);
+      const body = this.playerBody(driver);
+      const vb = this.playerBody(vehicle);
+      const vehicleFeet = vehicle.entity.getPosition().y - vb.feetOffset;
+      const right = new pc.Vec3(-v.forward.z, 0, v.forward.x);
+      const gap = this.characterRadius + 0.25;
+      const spots = [
+        [right, -(v.halfWidth + gap)], // driver's side (left)
+        [right, v.halfWidth + gap],
+        [v.forward, -(v.halfLength + gap)],
+        [v.forward, v.halfLength + gap]
+      ].map(([axis, d]) => ({ x: v.cx + axis.x * d, z: v.cz + axis.z * d }));
+      this.stepHeight = Math.min(STEP_HEIGHT, body.height * STEP_SHARE);
+      const from = vehicleFeet + 0.5;
+      const spot =
+        spots.find((p) => {
+          const ground = this.groundBelow(p.x, p.z, from, driverId);
+          return !this.isBlockedAt(p.x, p.z, ground, ground + body.height, driverId);
+        }) || spots[0];
+      const ground = this.groundBelow(spot.x, spot.z, from, driverId);
+      driver.entity.setPosition(spot.x, ground + body.feetOffset, spot.z);
+      const [rx, , rz] = driver.rotation;
+      this.setEntityRotation(driverId, [rx, vehicle.rotation[1], rz]);
+    }
+    if (becomePlayer) {
+      this.activePlayerId = driverId;
+      this.orbit.yaw = driver.rotation[1] + 180;
+      this.vertical = null;
+      this.onPlayerChange?.(driverId);
+      this.emitEntitiesChange();
+      this.updateCamera();
+    }
+    return true;
+  }
+
+  /** Ends driving without moving anyone (used when the driver is removed). */
+  stopDriving() {
+    if (!this.driving) return;
+    this.driving = null;
+    this.vertical = null;
+    this.moveVelocity.set(0, 0, 0);
+    this.onDrivingChange?.(null);
+  }
+
+  /** Keeps a rider sitting on top of what they're riding. */
+  placeRider() {
+    const d = this.driving;
+    if (d?.mode !== 'ride') return;
+    const vehicle = this.entities.get(d.vehicleId);
+    const rider = this.entities.get(d.driverId);
+    if (!vehicle || !rider) return;
+    const v = this.vehicleShape(vehicle);
+    const feet = vehicle.entity.getPosition().y - this.playerBody(vehicle).feetOffset;
+    rider.entity.setPosition(v.cx, feet + d.seat + this.playerBody(rider).feetOffset, v.cz);
+    if (Math.abs(rider.rotation[1] - vehicle.rotation[1]) > 0.01) {
+      const [rx, , rz] = rider.rotation;
+      this.setEntityRotation(d.driverId, [rx, vehicle.rotation[1], rz]);
+    }
+  }
+
+  /** One frame of driving, riding or flying: pedals, steering, collisions, height. */
+  stepVehicle(dt) {
+    const d = this.driving;
+    const record = this.entities.get(d.vehicleId);
+    if (!record) {
+      this.stopDriving();
+      return;
+    }
+    const tune = VEHICLE[d.mode] || VEHICLE.drive;
+    const input = this.readMoveInput();
+
+    // Pedals: W speeds up; S brakes, then reverses once stopped; neither
+    // lets it roll to a stop.
+    // Shift taps build a boost from its normal speed up to its top speed;
+    // pick-up scales how hard it accelerates (harder still while boosting
+    // to a very high top speed, so Flash doesn't take a minute).
+    const movement = this.moverMovement();
+    this.fadeBoost(dt, input.z > 0);
+    const top = tune.maxSpeed + this.boost.level * Math.max(0, movement.topSpeed - tune.maxSpeed);
+    const accel = (d.speed < tune.maxSpeed ? tune.accel : Math.max(tune.accel, (movement.topSpeed - tune.maxSpeed) * 0.5)) * movement.pickup;
+    if (input.z > 0) {
+      if (d.speed < 0) d.speed = Math.min(0, d.speed + tune.brake * dt);
+      else if (d.speed < top) d.speed = Math.min(top, d.speed + accel * dt);
+      else d.speed = Math.max(top, d.speed - tune.brake * 0.5 * dt); // boost fading: ease back down
+    } else if (input.z < 0) {
+      d.speed = d.speed > 0 ? Math.max(0, d.speed - tune.brake * dt) : Math.max(-tune.reverseSpeed, d.speed - tune.accel * 0.6 * dt);
+    } else {
+      d.speed *= Math.exp(-tune.coastDrag * dt);
+      if (Math.abs(d.speed) < 0.05) d.speed = 0;
+    }
+
+    // Steering: stronger with speed and reversed when going backwards, as
+    // in a car. Flying (and riding) can still turn slowly on the spot.
+    let grip = pc.math.clamp(d.speed / tune.steerFullSpeed, -1, 1);
+    if (tune.minGrip && Math.abs(grip) < tune.minGrip) grip = grip < 0 ? -tune.minGrip : tune.minGrip;
+    const turnDeg = input.turn * tune.steerRate * grip * dt;
+    if (turnDeg) {
+      const [rx, ry, rz] = record.rotation;
+      this.setEntityRotation(d.vehicleId, [rx, ry - turnDeg, rz]);
+      this.orbit.yaw -= turnDeg;
+    }
+
+    const pos = record.entity.getPosition().clone();
+    const body = this.playerBody(record);
+    let feet = pos.y - body.feetOffset;
+    this.stepHeight = Math.min(STEP_HEIGHT, body.height * STEP_SHARE);
+    const v = this.vehicleShape(record);
+    const offX = v.cx - pos.x; // footprint middle relative to the entity
+    const offZ = v.cz - pos.z;
+
+    if (d.speed) {
+      // Test circles along its length (a car isn't round), in small steps
+      // so it can't go through a wall at Flash speed.
+      const r = Math.max(0.1, v.halfWidth * 0.9);
+      const reach = Math.max(0, v.halfLength - r);
+      const n = Math.max(1, Math.ceil((2 * reach) / r) + 1);
+      const total = d.speed * dt;
+      const steps = Math.min(MAX_SUBSTEPS, Math.max(1, Math.ceil(Math.abs(total) / Math.max(0.2, r * 0.5))));
+      for (let s = 0; s < steps; s++) {
+        const nx = pos.x + (v.forward.x * total) / steps;
+        const nz = pos.z + (v.forward.z * total) / steps;
+        let blocked = false;
+        for (let i = 0; i < n && !blocked; i++) {
+          const t = n === 1 ? 0 : -reach + (2 * reach * i) / (n - 1);
+          blocked = this.isBlockedAt(nx + offX + v.forward.x * t, nz + offZ + v.forward.z * t, feet, feet + body.height, d.vehicleId, r);
+        }
+        if (blocked) {
+          d.speed = 0; // bumped into something
+          this.boost.level = 0;
+          break;
+        }
+        pos.x = nx;
+        pos.z = nz;
+      }
+      const centre = { x: pos.x + offX, z: pos.z + offZ };
+      if (this.clampToWorld(centre, v.halfLength)) {
+        pos.x = centre.x - offX;
+        pos.z = centre.z - offZ;
+        d.speed = 0; // the edge of the world
+        this.boost.level = 0;
+      }
+    }
+    this.reportSpeed(d.speed);
+
+    const cx = pos.x + offX;
+    const cz = pos.z + offZ;
+    const ground = this.groundBelow(cx, cz, feet, d.vehicleId);
+    if (d.mode === 'fly') {
+      // Space climbs and C comes down; otherwise it holds its height.
+      this.jumpRequested = false;
+      this.vertical = null;
+      const climb = (input.jumpHeld ? 1 : 0) - (input.descendHeld ? 1 : 0);
+      feet += climb * tune.climbRate * dt;
+      const ceiling = this.ceilingAbove(cx, cz, feet + body.height, d.vehicleId);
+      feet = Math.min(feet, ceiling - body.height, FLY_CEILING);
+      feet = Math.max(feet, ground);
+    } else {
+      // Ground: follows ramps and kerbs, falls off edges. Rides can jump.
+      if (d.mode !== 'ride') this.jumpRequested = false;
+      feet = this.stepVertical(d.vehicleId, feet, ground, d.mode === 'ride' && input.jumpHeld, dt);
+    }
+    pos.y = feet + body.feetOffset;
+    record.entity.setPosition(pos.x, pos.y, pos.z);
+
+    // Lets a ridden animal with walk/run clips use them.
+    this.moveVelocity.set(v.forward.x * d.speed, 0, v.forward.z * d.speed);
+    if (Math.abs(d.speed) > 0.1) this.playerMovedAt = performance.now();
+
+    // A rider sits on top; a hidden driver rides along inside, so it's
+    // where the vehicle is if the world is saved.
+    if (d.mode === 'ride') this.placeRider();
+    else {
+      const driver = this.entities.get(d.driverId);
+      if (driver) driver.entity.setPosition(pos.x, driver.entity.getPosition().y, pos.z);
+    }
+    this.emitTransform(d.vehicleId);
+    this.updateCamera();
+  }
+
+  // ------------------------------------------------------------------
+  // Taking things out of environments (see environmentParts.js): pick
+  // mode turns clicks on the selected environment into "what's this?",
+  // shows the thing found, and "take it out" makes it an object.
+  // ------------------------------------------------------------------
+
+  setPartPickHandler(fn) {
+    this.onPartPickChange = fn;
+  }
+
+  startPartPicking(envId) {
+    const env = this.entities.get(envId);
+    if (!env || env.type !== 'environment') return false;
+    this.partPick = { envId, reach: 'thing', seed: null, selection: null, error: null };
+    this.emitPartPick();
+    return true;
+  }
+
+  cancelPartPicking() {
+    if (!this.partPick) return;
+    this.partPick = null;
+    this.emitPartPick();
+  }
+
+  emitPartPick() {
+    const p = this.partPick;
+    if (!p) return this.onPartPickChange?.(null);
+    const env = this.entities.get(p.envId);
+    let found = null;
+    if (p.selection?.ok) {
+      const b = p.selection.box;
+      const dims = [b[3] - b[0], b[5] - b[2]].sort((x, y) => y - x);
+      found = { length: dims[0], width: dims[1], height: b[4] - b[1], triangles: p.selection.triCount };
+    }
+    this.onPartPickChange?.({ envId: p.envId, envName: env?.name || 'place', reach: p.reach, found, error: p.error });
+  }
+
+  /** A click on the scene while picking: find the thing under the pointer. */
+  pickPartAt(x, y) {
+    const p = this.partPick;
+    const env = p && this.entities.get(p.envId);
+    if (!env) return null;
+    const hit = raycastEnvironment(env.entity, this.buildRay(x, y));
+    p.seed = hit ? { mesh: hit.mesh, triangle: hit.triangle } : null;
+    this.refreshPartPick();
+    return p.seed;
+  }
+
+  setPartReach(reach) {
+    if (!this.partPick || !(reach in PART_REACH)) return;
+    this.partPick.reach = reach;
+    this.refreshPartPick();
+  }
+
+  refreshPartPick() {
+    const p = this.partPick;
+    const env = this.entities.get(p.envId);
+    p.selection = p.seed && env ? selectPart(env.entity, p.seed, p.reach) : null;
+    p.error = !p.seed ? 'nothing' : p.selection?.ok ? null : p.selection?.reason || 'missing';
+    this.emitPartPick();
+  }
+
+  /** "Take it out": makes the thing found an object of its own. Returns its id. */
+  takeOutPickedPart() {
+    const p = this.partPick;
+    if (!p?.selection?.ok) return null;
+    const env = this.entities.get(p.envId);
+    const id = this.takeOutPart(p.envId, p.seed, p.reach, {
+      name: `Thing from ${env?.name || 'the place'}`.slice(0, 60)
+    });
+    this.partPick = null;
+    this.emitPartPick();
+    if (id) this.selectEntity(id);
+    return id;
+  }
+
+  /**
+   * Takes the thing around `seed` out of an environment as a new object.
+   * Also how a saved world puts it back (same seed and reach, same result).
+   */
+  takeOutPart(envId, seed, reach = 'thing', { id = null, name = 'Thing', flip = false } = {}) {
+    const env = this.entities.get(envId);
+    if (!env || env.type !== 'environment') return null;
+    const selection = selectPart(env.entity, seed, reach);
+    if (!selection.ok) return null;
+    const { root, yaw } = buildPartEntity(this.app, env.entity, selection, name);
+    removeFromEnvironment(this.app, env.entity, selection);
+    env.collision = null; // rebuilt without it
+
+    const assetId = id || `part-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4)}`;
+    this.entities.set(assetId, {
+      entity: root,
+      baseRotation: new pc.Quat(),
+      baseScale: 1,
+      scaleLevel: 0,
+      rotation: [0, yaw, 0],
+      name,
+      type: 'object',
+      // A saved world stores which environment it came out of (part) and
+      // that environment's model (assetRef), so it can be put back.
+      assetRef: env.assetRef ? { ...env.assetRef } : null,
+      localSource: null,
+      animation: null,
+      vehicle: null,
+      interactable: null,
+      part: { of: envId, mesh: seed.mesh, triangle: seed.triangle, reach, flip: false }
+    });
+    if (flip) this.setPartFlip(assetId, true);
+    this.emitEntitiesChange();
+    return assetId;
+  }
+
+  /** "Front is the other end": turns a taken-out thing round inside itself. */
+  setPartFlip(assetId, flip) {
+    const record = this.entities.get(assetId);
+    if (!record?.part) return false;
+    record.part.flip = !!flip;
+    record.entity.findByName('body')?.setLocalEulerAngles(0, flip ? 180 : 0, 0);
+    record.collision = null;
+    this.emitTransform(assetId);
+    return true;
+  }
+
+  drawPartPick() {
+    const sel = this.partPick?.selection;
+    if (!sel?.ok) return;
+    const b = sel.box;
+    const scene = this.app.scene;
+    scene.immediate.drawWireAlignedBox(
+      new pc.Vec3(b[0], b[1], b[2]),
+      new pc.Vec3(b[3], b[4], b[5]),
+      PART_PICK_COLOR,
+      false,
+      scene.defaultDrawLayer,
+      null
+    );
+  }
+
   getEntity(assetId) {
     return this.entities.get(assetId)?.entity;
   }
@@ -2098,6 +2775,9 @@ export class AppManager {
   removeEntity(assetId) {
     const record = this.entities.get(assetId);
     if (!record) return false;
+    if (this.partPick?.envId === assetId) this.cancelPartPicking();
+    if (this.driving?.vehicleId === assetId) this.exitVehicle({ force: true }); // the driver steps out first
+    else if (this.driving?.driverId === assetId) this.stopDriving();
     record.entity.destroy();
     this.entities.delete(assetId);
     if (this.selectedId === assetId) this.selectEntity(null);
@@ -2202,6 +2882,7 @@ export class AppManager {
           // model has an assetRef.
           localSource: assetRef ? null : source,
           animation,
+          vehicle: null,
           interactable: null
         });
 
@@ -2605,6 +3286,10 @@ export class AppManager {
 
     this.entities.forEach((record, id) => {
       const name = (record.name || id).slice(0, 60);
+      if (record.part && !this.entities.has(record.part.of)) {
+        warnings.push(`"${name}" came out of a place that isn't in this world any more, so it can't be saved.`);
+        return;
+      }
       if (!record.assetRef) {
         warnings.push(`"${name}" was added from this computer without keeping it, so it can't be saved. Add it again with "Keep in My things" ticked.`);
         return;
@@ -2620,6 +3305,9 @@ export class AppManager {
         rotation: record.rotation.map(round4),
         baseScale: record.baseScale,
         scaleLevel: round4(record.scaleLevel),
+        ...(record.vehicle ? { vehicle: record.vehicle } : {}),
+        ...(record.part ? { part: { ...record.part } } : {}),
+        ...(record.movement ? { movement: { topSpeed: round4(record.movement.topSpeed), pickup: round4(record.movement.pickup) } } : {}),
         interaction:
           interactable && interactable.action && record.type !== 'environment'
             ? { label: interactable.label, action: { ...interactable.action } }
@@ -2704,6 +3392,7 @@ export class AppManager {
 
   /** Removes everything the user added and resets the sky, ground and light. */
   clearScene() {
+    this.cancelPartPicking();
     this.clearActivePlayer();
     this.selectEntity(null);
     Array.from(this.entities.keys()).forEach((id) => this.removeEntity(id));
@@ -2711,6 +3400,8 @@ export class AppManager {
     this.environmentState.lighting = { ...DEFAULT_LIGHTING };
     this.setDynamicSky(); // also applies the lighting
     this.activeInteractableId = null;
+    this.activePrompt = null;
+    this.activePromptKey = null;
     this.onInteractionPromptChange?.(null);
   }
 
@@ -2768,8 +3459,15 @@ export class AppManager {
     this.applyLighting();
 
     // Entities, loaded in parallel; one bad model doesn't stop the rest.
+    const applySaved = (e) => {
+      if (e.interaction) {
+        this.setInteractable(e.id, { label: e.interaction.label, action: e.interaction.action });
+      }
+      if (e.vehicle) this.setVehicle(e.id, e.vehicle);
+      if (e.movement) this.setMovement(e.id, e.movement);
+    };
     const results = await Promise.allSettled(
-      scene.entities.map(async (e) => {
+      scene.entities.filter((e) => !e.part).map(async (e) => {
         const url = resolveAssetUrl(e.asset);
         if (!url) throw new Error(`"${e.name}" is missing from the library.`);
         await this.loadGlbAsset(e.id, url, e.position, {
@@ -2783,11 +3481,24 @@ export class AppManager {
         record.baseScale = e.baseScale;
         this.setEntityRotation(e.id, e.rotation);
         this.setEntityScaleLevel(e.id, e.scaleLevel);
-        if (e.interaction) {
-          this.setInteractable(e.id, { label: e.interaction.label, action: e.interaction.action });
-        }
+        applySaved(e);
       })
     );
+    // Things taken out of environments: take them out again, in the order
+    // they were taken (each one changes what's left), then put them where
+    // they were.
+    const partResults = scene.entities.filter((e) => e.part).map((e) => {
+      const { of, mesh, triangle, reach, flip } = e.part;
+      if (!this.takeOutPart(of, { mesh, triangle }, reach, { id: e.id, name: e.name, flip })) {
+        return { status: 'rejected', reason: new Error(`"${e.name}" could not be taken out of its place again.`) };
+      }
+      const record = this.entities.get(e.id);
+      record.entity.setPosition(...e.position);
+      this.setEntityRotation(e.id, e.rotation);
+      this.setEntityScaleLevel(e.id, e.scaleLevel);
+      applySaved(e);
+      return { status: 'fulfilled' };
+    });
     // Models finish loading in any order; put them back in saved order so
     // saving the same world twice gives the same file.
     const loaded = new Map();
@@ -2797,9 +3508,10 @@ export class AppManager {
     this.entities = loaded;
     this.emitEntitiesChange();
 
-    results.forEach((r, i) => {
+    const ordered = scene.entities.filter((e) => !e.part).concat(scene.entities.filter((e) => e.part));
+    results.concat(partResults).forEach((r, i) => {
       if (r.status === 'rejected') {
-        warnings.push(r.reason?.message || `"${scene.entities[i].name}" could not be loaded.`);
+        warnings.push(r.reason?.message || `"${ordered[i].name}" could not be loaded.`);
       }
     });
 
@@ -2820,6 +3532,8 @@ export class AppManager {
   // ------------------------------------------------------------------
 
   destroy() {
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     this.collisionWorker?.terminate();
     this.collisionWorker = null;
     if (this.resizeHandler) {

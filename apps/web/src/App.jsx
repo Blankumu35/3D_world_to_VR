@@ -26,6 +26,7 @@ import {
 import { CharacterControls } from './components/Controls/CharacterControls';
 import { DEFAULT_JUMP_HEIGHT } from './playcanvas/AppManager';
 import { PlayerModePanel } from './components/Controls/PlayerModePanel';
+import { InteractionHud } from './components/Controls/InteractionHud';
 //import { InteractionHint } from './components/Controls/InteractionHint';
 
 // How often to check whether the world changed and needs autosaving. The
@@ -122,6 +123,28 @@ export function App() {
   // the interaction handler wired up in handleEngineReady below).
   const [interactionPrompt, setInteractionPrompt] = useState(null);
   const [interactionMessage, setInteractionMessage] = useState(null);
+  // { vehicleName, driverName } while a character is driving, else null.
+  const [driving, setDriving] = useState(null);
+  const [leftTab, setLeftTab] = useState('add');
+  // Side columns can be folded away to a thin strip; remembered in this browser.
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const setSideCollapsed = (side, value) =>
+    setCollapsed((prev) => {
+      const next = { ...prev, [side]: value };
+      try {
+        localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next));
+      } catch {
+        // storage blocked: it just won't be remembered
+      }
+      return next;
+    });
+  // Picking something to take out of an environment (see
+  // AppManager.startPartPicking): { envId, envName, reach, found, error } | null.
+  const [partPick, setPartPick] = useState(null);
+  // The current player's (or driven vehicle's) top speed and pick-up, and
+  // how fast it's going right now ({ speed, boost }).
+  const [playerMovement, setPlayerMovement] = useState(null);
+  const [speedInfo, setSpeedInfo] = useState(null);
   const interactionMessageTimeoutRef = useRef(null);
 
   const handleEngineReady = useCallback((engineInstance) => {
@@ -134,6 +157,13 @@ export function App() {
     // etc.) — wiring it here, right where engineRef itself is captured,
     // means Canvas3D never needs to know this feature exists.
     engineInstance.setInteractionPromptHandler(setInteractionPrompt);
+    engineInstance.setPartPickHandler(setPartPick);
+    engineInstance.setSpeedChangeHandler(setSpeedInfo);
+    engineInstance.setDrivingChangeHandler((d) => {
+      setDriving(d);
+      // The Things panel shows the car's "being driven" state.
+      setSelection((prev) => (prev ? engineInstance.getTransform(prev.id) : prev));
+    });
     engineInstance.setEntitiesChangeHandler(setSceneItems);
     // Interactions are saved as data ({ type, ... }); this decides what each
     // type does when the player presses E.
@@ -239,7 +269,7 @@ export function App() {
   // Shared by: library-card click, library-card drag-drop onto the canvas,
   // and the "upload your own" file/URL form — all three go through the same
   // engine call so objects and environments behave consistently everywhere.
-  const handleAddAsset = async ({ id, source, name, type, assetRef: givenRef, preset, interaction }, screenPos) => {
+  const handleAddAsset = async ({ id, source, name, type, assetRef: givenRef, preset, interaction, vehicle }, screenPos) => {
     if (!engineRef.current) return;
 
     setIsImporting(true);
@@ -267,6 +297,7 @@ export function App() {
       if (preset) engineRef.current.applyPreset(assetId, preset);
       // Library items can come with a behaviour, e.g. the Guide opens its chat.
       if (interaction) engineRef.current.setInteractable(assetId, interaction);
+      if (vehicle) engineRef.current.setVehicle(assetId, true);
 
       if (isEnvironment) {
         // Move the viewpoint to stand at the centre of a newly-added
@@ -422,6 +453,36 @@ export function App() {
   );
 
   const handleDropToGround = withSelection((engine, id) => engine.dropToGround(id));
+  const handleSetVehicle = (mode) => {
+    const engine = engineRef.current;
+    if (!engine || !selection) return;
+    engine.setVehicle(selection.id, mode);
+    setSelection(engine.getTransform(selection.id));
+  };
+  const movingId = driving?.vehicleId || playerEntityId;
+  useEffect(() => {
+    setPlayerMovement(movingId ? engineRef.current?.getMovement(movingId) || null : null);
+    setSpeedInfo(null);
+  }, [movingId, driving?.mode]);
+  const handleMovementChange = (partial) => {
+    const engine = engineRef.current;
+    if (!engine || !movingId) return;
+    engine.setMovement(movingId, partial);
+    setPlayerMovement(engine.getMovement(movingId));
+  };
+  const handleFlipPart = (flip) => {
+    const engine = engineRef.current;
+    if (!engine || !selection) return;
+    engine.setPartFlip(selection.id, flip);
+    setSelection(engine.getTransform(selection.id));
+  };
+  const partPicking = {
+    state: partPick,
+    start: () => selection && engineRef.current?.startPartPicking(selection.id),
+    setReach: (reach) => engineRef.current?.setPartReach(reach),
+    takeOut: () => engineRef.current?.takeOutPickedPart(),
+    cancel: () => engineRef.current?.cancelPartPicking()
+  };
 
   const handleFocus = withSelection((engine, id) => engine.focusOn(id));
 
@@ -687,32 +748,74 @@ export function App() {
   };
 
   return (
-    <div style={{ position: 'relative', width: '100vw', height: '100vh', overflow: 'hidden' }}>
-      <Canvas3D
-        onEngineReady={handleEngineReady}
-        onSelectionChange={handleSelectionChange}
-        onTransformChange={handleTransformChange}
-        onDropAsset={handleDropAsset}
-        onPlayerChange={handlePlayerChange}
-      />
-      <AssetLibraryPanel onAddAsset={handleAddAsset} isImporting={isImporting} libraryVersion={libraryVersion} />
-      <PromptPanel onCreated={handleGeneratedModel} disabled={isImporting || !!restoreOffer} />
-      <ScenePanel
-        title={worldTitle}
-        onTitleChange={setWorldTitle}
-        onNew={handleNewScene}
-        onSave={handleSaveScene}
-        onOpen={() => setWorldsOpen(true)}
-        lastSaved={lastSaved}
-        onViewInVR={() => setVrDialogOpen(true)}
-        lastAutosave={lastAutosave}
-        isBusy={isImporting || !!restoreOffer}
-      />
-      <CharacterControls onMoveInputChange={handleMoveInputChange} />
-      <GuidePanel open={guideOpen} onOpenChange={setGuideOpen} />
-      {/* Right-hand panel: World / Things / Player as tabs, so only one set
-          of controls shows at a time and nothing overlaps. */}
+    // Page layout: a bar across the top, the library on the left, the 3D
+    // view in the middle and the controls on the right. Each has its own
+    // space, so nothing sits on top of anything else.
+    <div
+      style={{
+        ...shellStyle,
+        gridTemplateColumns: `${collapsed.left ? RAIL_WIDTH : '280px'} minmax(0, 1fr) ${collapsed.right ? RAIL_WIDTH : '320px'}`
+      }}
+    >
+      <header style={{ gridArea: 'top' }}>
+        <ScenePanel
+          title={worldTitle}
+          onTitleChange={setWorldTitle}
+          onNew={handleNewScene}
+          onSave={handleSaveScene}
+          onOpen={() => setWorldsOpen(true)}
+          lastSaved={lastSaved}
+          onViewInVR={() => setVrDialogOpen(true)}
+          lastAutosave={lastAutosave}
+          isBusy={isImporting || !!restoreOffer}
+          guideOpen={guideOpen}
+          onToggleGuide={() => setGuideOpen((o) => !o)}
+        />
+      </header>
+      <aside style={{ ...columnStyle, gridArea: 'left', borderRight: '1px solid #E2E8F0' }}>
+        <SidePanel
+          side="left"
+          collapsed={collapsed.left}
+          onCollapsedChange={(v) => setSideCollapsed('left', v)}
+          activeTab={leftTab}
+          onTabChange={setLeftTab}
+          tabs={[
+            {
+              id: 'add',
+              label: '📦 Add',
+              content: <AssetLibraryPanel onAddAsset={handleAddAsset} isImporting={isImporting} libraryVersion={libraryVersion} />
+            },
+            {
+              id: 'make',
+              label: '✨ Make',
+              content: <PromptPanel onCreated={handleGeneratedModel} disabled={isImporting || !!restoreOffer} />
+            }
+          ]}
+        />
+      </aside>
+      <main style={{ gridArea: 'view', position: 'relative', minWidth: 0, minHeight: 0, overflow: 'hidden' }}>
+        <Canvas3D
+          onEngineReady={handleEngineReady}
+          onSelectionChange={handleSelectionChange}
+          onTransformChange={handleTransformChange}
+          onDropAsset={handleDropAsset}
+          onPlayerChange={handlePlayerChange}
+        />
+        <CharacterControls
+          onMoveInputChange={handleMoveInputChange}
+          driving={driving?.mode || null}
+          visible={!!playerEntityId}
+        />
+        <InteractionHud prompt={interactionPrompt} message={interactionMessage} speed={playerEntityId ? speedInfo : null} />
+        <GuidePanel open={guideOpen} onOpenChange={setGuideOpen} />
+      </main>
+      {/* Right-hand column: World / Things / Player as tabs, so only one set
+          of controls shows at a time. */}
+      <aside style={{ ...columnStyle, gridArea: 'right', borderLeft: '1px solid #E2E8F0' }}>
       <SidePanel
+        side="right"
+        collapsed={collapsed.right}
+        onCollapsedChange={(v) => setSideCollapsed('right', v)}
         activeTab={sideTab}
         onTabChange={setSideTab}
         tabs={[
@@ -752,8 +855,11 @@ export function App() {
                 onDropToGround={handleDropToGround}
                 onFocus={handleFocus}
                 onDelete={handleDelete}
-                onSaveToLibrary={handleSaveToLibrary}
+                onSaveToLibrary={selection.isPart ? null : handleSaveToLibrary}
                 onMakeItMove={handleMakeItMove}
+                onSetVehicle={handleSetVehicle}
+                onFlipPart={handleFlipPart}
+                partPicking={partPicking}
               />
             ) : (
               <SceneListPanel items={sceneItems} onSelect={handleSelectItem} onFocus={handleFocusItem} />
@@ -773,11 +879,16 @@ export function App() {
                 onChangeViewMode={handleChangeViewMode}
                 jumpHeight={jumpHeight}
                 onJumpHeightChange={setJumpHeight}
+                driving={driving}
+                movement={playerMovement}
+                onMovementChange={handleMovementChange}
+                onGetOut={() => engineRef.current?.exitVehicle()}
               />
             )
           }
         ]}
       />
+      </aside>
       {worldsOpen && (
         <WorldsDialog
           currentWorldId={currentWorldId}
@@ -806,3 +917,27 @@ export function App() {
 }
 
 export default App;
+
+const shellStyle = {
+  display: 'grid',
+  gridTemplateAreas: '"top top top" "left view right"',
+  gridTemplateRows: '52px minmax(0, 1fr)',
+  width: '100vw',
+  height: '100vh',
+  overflow: 'hidden',
+  background: '#F8FAFC'
+};
+
+const columnStyle = { minHeight: 0, overflow: 'hidden', background: '#FFF' };
+
+const RAIL_WIDTH = '52px';
+const COLLAPSED_KEY = 'vr-world-builder.collapsed-panels';
+
+function readCollapsed() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '{}');
+    return { left: !!saved.left, right: !!saved.right };
+  } catch {
+    return { left: false, right: false };
+  }
+}

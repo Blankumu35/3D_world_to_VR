@@ -360,6 +360,36 @@
           "minimum": -100,
           "maximum": 100
         },
+        "vehicle": {
+          "description": "How characters use it: drive (inside), ride (on top) or fly. true is the same as drive (older worlds).",
+          "oneOf": [
+            { "type": "boolean" },
+            { "enum": ["drive", "ride", "fly"] }
+          ]
+        },
+        "movement": {
+          "description": "Its own top speed (m/s, reached by tapping Shift again and again) and pick-up (how quickly speed builds, 1 = normal).",
+          "type": "object",
+          "required": ["topSpeed", "pickup"],
+          "additionalProperties": false,
+          "properties": {
+            "topSpeed": { "type": "number", "minimum": 0, "maximum": 1000 },
+            "pickup": { "type": "number", "minimum": 0.05, "maximum": 20 }
+          }
+        },
+        "part": {
+          "description": "Taken out of an environment in this world: which one, and the triangle that was clicked (numbered in the environment's model), so it can be taken out again on load.",
+          "type": "object",
+          "required": ["of", "mesh", "triangle", "reach"],
+          "additionalProperties": false,
+          "properties": {
+            "of": { "$ref": "#/$defs/entityId" },
+            "mesh": { "type": "integer", "minimum": 0 },
+            "triangle": { "type": "integer", "minimum": 0 },
+            "reach": { "enum": ["piece", "thing", "more"] },
+            "flip": { "type": "boolean" }
+          }
+        },
         "interaction": {
           "description": "What happens when the player presses E nearby, or null.",
           "oneOf": [

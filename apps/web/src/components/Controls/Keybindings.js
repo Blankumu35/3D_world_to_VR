@@ -14,7 +14,9 @@ export const KEY_BINDINGS = {
   running: ['ShiftLeft', 'ShiftRight'],
   // Tap for a small hop, hold to jump higher (up to the Player tab's
   // "Jump height").
-  jump: ['Space']
+  jump: ['Space'],
+  // Flying: Space goes up, C comes down.
+  descend: ['KeyC']
 };
 
 /** Returns the movement action a key code maps to, or null if it's unbound. */

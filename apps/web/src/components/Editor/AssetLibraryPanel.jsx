@@ -22,7 +22,7 @@ function toPayload(item) {
       preset: item.preset || null
     };
   }
-  return { id: item.id, source: item.url, name: item.name, type: item.type, interaction: item.interaction || null };
+  return { id: item.id, source: item.url, name: item.name, type: item.type, interaction: item.interaction || null, vehicle: !!item.vehicle };
 }
 
 /** "https://x.org/models/red-bike.glb?v=2" -> "red-bike.glb" */
@@ -227,7 +227,7 @@ export function AssetLibraryPanel({ onAddAsset, isImporting, libraryVersion = 0 
           style={activeTab === 'environments' ? tabButtonActiveStyle : tabButtonStyle}
           onClick={() => setActiveTab('environments')}
         >
-          🌍 Environments
+          🌍 Places
         </button>
       </div>
 
@@ -300,35 +300,24 @@ export function AssetLibraryPanel({ onAddAsset, isImporting, libraryVersion = 0 
   );
 }
 
-const panelStyle = {
-  position: 'absolute',
-  top: '20px',
-  left: '20px',
-  width: '260px',
-  maxHeight: 'calc(100vh - 40px)',
-  overflowY: 'auto',
-  background: 'rgba(255, 255, 255, 0.96)',
-  padding: '16px',
-  borderRadius: '12px',
-  boxShadow: '0 4px 20px rgba(0,0,0,0.15)',
-  zIndex: 10,
-  fontFamily: 'system-ui, sans-serif',
-};
+// Sits in the left column's "Add" tab (see App's layout).
+const panelStyle = { fontFamily: 'system-ui, sans-serif' };
 
-const tabRowStyle = { display: 'flex', gap: '6px', marginBottom: '10px' };
+// Objects / Places: a small two-way switch.
+const tabRowStyle = { display: 'flex', padding: '3px', marginBottom: '10px', background: '#F1F5F9', borderRadius: '8px' };
 
 const tabButtonBase = {
   flex: 1,
-  padding: '8px 6px',
-  fontSize: '13px',
+  padding: '6px',
+  fontSize: '12px',
   fontWeight: 600,
-  borderRadius: '8px',
-  border: '1px solid #CBD5E1',
+  borderRadius: '6px',
+  border: 'none',
   cursor: 'pointer',
 };
 
-const tabButtonStyle = { ...tabButtonBase, background: '#F8FAFC', color: '#334155' };
-const tabButtonActiveStyle = { ...tabButtonBase, background: '#2563EB', color: '#FFF', border: '1px solid #2563EB' };
+const tabButtonStyle = { ...tabButtonBase, background: 'transparent', color: '#64748B' };
+const tabButtonActiveStyle = { ...tabButtonBase, background: '#FFF', color: '#0F172A', boxShadow: '0 1px 2px rgba(0,0,0,0.12)' };
 
 const hintStyle = { fontSize: '11px', color: '#888', margin: '0 0 10px' };
 
@@ -379,6 +368,7 @@ const orDividerStyle = { margin: '8px 0', fontSize: '11px', color: '#666', textA
 
 const urlInputStyle = {
   flex: 1,
+  minWidth: 0,
   padding: '8px 10px',
   fontSize: '13px',
   borderRadius: '6px',

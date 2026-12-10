@@ -73,10 +73,10 @@ export function Canvas3D({ onEngineReady, onSelectionChange, onTransformChange, 
       onDrop={handleDrop}
       style={{
         width: '100%',
-        height: '100vh',
+        height: '100%',
         display: 'block',
         touchAction: 'none'
       }}
     />
   );
-}
+}

@@ -9,11 +9,24 @@ import React from 'react';
  * was last saved; `lastAutosave` the last automatic save to this browser.
  * "View in VR" opens ViewInVRDialog (via onViewInVR).
  */
-export function ScenePanel({ title, onTitleChange, onNew, onSave, onOpen, onViewInVR, lastSaved, lastAutosave, isBusy }) {
+export function ScenePanel({
+  title,
+  onTitleChange,
+  onNew,
+  onSave,
+  onOpen,
+  onViewInVR,
+  lastSaved,
+  lastAutosave,
+  isBusy,
+  guideOpen,
+  onToggleGuide
+}) {
   const time = (d) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
   return (
-    <div style={panelStyle}>
+    <div style={barStyle}>
+      <span style={logoStyle} aria-hidden="true">🌍</span>
       <input
         type="text"
         value={title}
@@ -23,63 +36,76 @@ export function ScenePanel({ title, onTitleChange, onNew, onSave, onOpen, onView
         aria-label="World name"
         style={inputStyle}
       />
-      <button style={buttonStyle} onClick={onNew} disabled={isBusy}>
-        New world
-      </button>
-      <button style={buttonStyle} onClick={onSave} disabled={isBusy}>
-        Save world
-      </button>
-      <button style={buttonStyle} onClick={onOpen} disabled={isBusy}>
-        Open world
-      </button>
-      <button style={vrButtonStyle} onClick={onViewInVR} disabled={isBusy}>
-        🥽 View in VR
-      </button>
+      <div style={groupStyle}>
+        <button style={buttonStyle} onClick={onNew} disabled={isBusy}>
+          New
+        </button>
+        <button style={buttonStyle} onClick={onOpen} disabled={isBusy}>
+          Open
+        </button>
+        <button style={buttonStyle} onClick={onSave} disabled={isBusy}>
+          Save
+        </button>
+      </div>
       {(lastSaved || lastAutosave) && (
         <span style={statusStyle} aria-live="polite">
           {lastSaved ? `Saved ${time(lastSaved)}` : `Autosaved ${time(lastAutosave)}`}
         </span>
       )}
+      <div style={{ ...groupStyle, marginLeft: 'auto' }}>
+        {onToggleGuide && (
+          <button style={guideOpen ? activeButtonStyle : buttonStyle} onClick={onToggleGuide} aria-pressed={!!guideOpen}>
+            💬 Ask the guide
+          </button>
+        )}
+        <button style={vrButtonStyle} onClick={onViewInVR} disabled={isBusy}>
+          🥽 View in VR
+        </button>
+      </div>
     </div>
   );
 }
 
-const panelStyle = {
-  position: 'absolute',
-  top: 16,
-  left: '50%',
-  transform: 'translateX(-50%)',
+// A full-width bar across the top of the page (see App's layout).
+const barStyle = {
+  height: '100%',
+  boxSizing: 'border-box',
   display: 'flex',
-  gap: 6,
+  gap: 10,
   alignItems: 'center',
-  padding: 8,
-  borderRadius: 8,
-  background: 'rgba(20, 20, 26, 0.82)',
-  color: '#eee',
-  font: '12px system-ui, sans-serif',
-  zIndex: 10
+  padding: '0 14px',
+  background: '#111827',
+  color: '#E5E7EB',
+  font: '13px system-ui, sans-serif'
 };
 
+const logoStyle = { fontSize: 20 };
+
+const groupStyle = { display: 'flex', gap: 6, alignItems: 'center' };
+
 const inputStyle = {
-  width: 130,
-  padding: '5px 8px',
-  borderRadius: 4,
-  border: '1px solid rgba(255,255,255,0.25)',
+  width: 180,
+  padding: '6px 10px',
+  borderRadius: 6,
+  border: '1px solid rgba(255,255,255,0.2)',
   background: 'rgba(255,255,255,0.08)',
-  color: '#eee',
-  fontSize: 12
+  color: '#fff',
+  fontSize: 14,
+  fontWeight: 600
 };
 
 const buttonStyle = {
-  padding: '5px 10px',
-  borderRadius: 4,
-  border: '1px solid rgba(255,255,255,0.25)',
-  background: 'rgba(255,255,255,0.08)',
-  color: '#eee',
+  padding: '6px 12px',
+  borderRadius: 6,
+  border: '1px solid rgba(255,255,255,0.2)',
+  background: 'rgba(255,255,255,0.06)',
+  color: '#E5E7EB',
   cursor: 'pointer',
-  fontSize: 12,
+  fontSize: 13,
   whiteSpace: 'nowrap'
 };
+
+const activeButtonStyle = { ...buttonStyle, background: 'rgba(255,255,255,0.2)', color: '#fff' };
 
 const vrButtonStyle = {
   ...buttonStyle,
@@ -89,4 +115,4 @@ const vrButtonStyle = {
   fontWeight: 600
 };
 
-const statusStyle = { marginLeft: 4, color: '#9aa4c2', whiteSpace: 'nowrap' };
+const statusStyle = { color: '#9CA3AF', whiteSpace: 'nowrap', fontSize: 12 };

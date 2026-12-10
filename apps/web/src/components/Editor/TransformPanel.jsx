@@ -7,6 +7,7 @@ import {
   hintStyle,
   rowStyle,
   chipStyle,
+  chipActiveStyle,
   dangerButtonStyle,
   numberInputStyle,
   BLUE,
@@ -37,7 +38,10 @@ export function TransformPanel({
   onFocus,
   onDelete,
   onSaveToLibrary,
-  onMakeItMove
+  onMakeItMove,
+  onSetVehicle,
+  onFlipPart,
+  partPicking
 }) {
   if (!selection) {
     return (
@@ -171,6 +175,40 @@ export function TransformPanel({
             <MakeItMoveButton key={selection.id} onMakeItMove={onMakeItMove} />
           )}
         </div>
+      )}
+
+      {onSetVehicle && selection.type !== 'environment' && (
+        <div style={sectionStyle}>
+          <span style={sectionLabelStyle}>Can characters use it?</span>
+          <div style={{ ...rowStyle, flexWrap: 'wrap' }}>
+            {VEHICLE_CHOICES.map((c) => (
+              <button
+                key={c.id ?? 'none'}
+                style={(selection.vehicle || null) === c.id ? chipActiveStyle : chipStyle}
+                onClick={() => onSetVehicle(c.id)}
+                aria-pressed={(selection.vehicle || null) === c.id}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+          <p style={hintStyle}>
+            {VEHICLE_CHOICES.find((c) => c.id === (selection.vehicle || null))?.hint}
+            {selection.driving && ' Someone is using it right now.'}
+          </p>
+          {selection.isPart && selection.vehicle && onFlipPart && (
+            <>
+              <button style={{ ...chipStyle, marginTop: '8px' }} onClick={() => onFlipPart(!selection.flipped)}>
+                ⇄ Front is the other end
+              </button>
+              <p style={hintStyle}>If it goes backwards when you press W, turn it round with this.</p>
+            </>
+          )}
+        </div>
+      )}
+
+      {selection.type === 'environment' && partPicking && (
+        <PartPicker envName={selection.name} picking={partPicking} />
       )}
 
       {onSaveToLibrary && (
@@ -413,3 +451,82 @@ const moveButtonStyle = {
   background: '#ECFDF5',
   color: '#065F46'
 };
+
+const VEHICLE_CHOICES = [
+  { id: null, label: 'No', hint: 'Just a thing in the world.' },
+  { id: 'drive', label: '🚗 Drive', hint: 'Characters walk up to it, press E to get in, and drive it like a car.' },
+  { id: 'ride', label: '🐴 Ride', hint: 'Characters press E to sit on top, like a horse, bike or skateboard. Space jumps.' },
+  { id: 'fly', label: '✈️ Fly', hint: 'Characters press E to get in. Space goes up, C comes down, W flies forward.' }
+];
+
+const REACH_CHOICES = [
+  { id: 'piece', label: 'Just this bit' },
+  { id: 'thing', label: 'The whole thing' },
+  { id: 'more', label: 'A bit more' }
+];
+
+const PICK_ERRORS = {
+  nothing: 'Nothing there. Click right on the thing you want.',
+  'too-big': "That's too big to take out (part of the ground or a building?). Try clicking something smaller, like a car.",
+  gone: 'That bit has already been taken out.',
+  missing: "That bit can't be taken out."
+};
+
+/**
+ * "Take something out": while on, a click in the 3D view finds the thing
+ * under the pointer in this place (outlined in orange), which can then be
+ * taken out as an object of its own, to move, drive, ride or fly.
+ */
+function PartPicker({ envName, picking }) {
+  const { state, start, setReach, takeOut, cancel } = picking;
+  if (!state) {
+    return (
+      <div style={sectionStyle}>
+        <span style={sectionLabelStyle}>Take something out</span>
+        <button style={chipStyle} onClick={start}>
+          🔍 Pick a car, plane or anything in it
+        </button>
+        <p style={hintStyle}>Make a car parked in the street into one you can drive, or a plane you can fly.</p>
+      </div>
+    );
+  }
+  const { found, error, reach } = state;
+  return (
+    <div style={{ ...sectionStyle, background: '#FFF7ED' }}>
+      <span style={sectionLabelStyle}>Take something out</span>
+      {!found && !error && (
+        <p style={{ ...hintStyle, marginTop: 0, color: TEXT }}>
+          Click the thing you want in the {envName}. Drag to look around first if you need to.
+        </p>
+      )}
+      {error && <p style={{ ...hintStyle, marginTop: 0, color: '#B91C1C' }}>{PICK_ERRORS[error] || PICK_ERRORS.missing}</p>}
+      {found && (
+        <>
+          <p style={{ ...hintStyle, marginTop: 0, color: TEXT }}>
+            Found something about <strong>{metres(found.length)}</strong> long, {metres(found.width)} wide and{' '}
+            {metres(found.height)} tall (in orange). Not quite right? Click another bit, or:
+          </p>
+          <div style={{ ...rowStyle, flexWrap: 'wrap', marginTop: '6px' }}>
+            {REACH_CHOICES.map((c) => (
+              <button key={c.id} style={reach === c.id ? chipActiveStyle : chipStyle} onClick={() => setReach(c.id)}>
+                {c.label}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      <div style={{ ...rowStyle, marginTop: '10px' }}>
+        <button style={found ? chipActiveStyle : { ...chipStyle, opacity: 0.5 }} onClick={takeOut} disabled={!found}>
+          ✂️ Take it out
+        </button>
+        <button style={chipStyle} onClick={cancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function metres(m) {
+  return m >= 10 ? `${Math.round(m)} m` : `${m.toFixed(1)} m`;
+}

@@ -52,13 +52,7 @@ export function GuidePanel({ open, onOpenChange }) {
     }
   };
 
-  if (!open) {
-    return (
-      <button style={openButtonStyle} onClick={() => onOpenChange(true)} aria-label={`Ask the ${name}`}>
-        💬 Ask the {name.toLowerCase() === 'guide' ? 'guide' : name}
-      </button>
-    );
-  }
+  if (!open) return null; // opened from "Ask the guide" in the top bar
 
   return (
     <div style={panelStyle} role="dialog" aria-label={`Chat with the ${name}`}>
@@ -101,30 +95,16 @@ export function GuidePanel({ open, onOpenChange }) {
 
 const BLUE = '#2563EB';
 
-const openButtonStyle = {
-  position: 'absolute',
-  right: '20px',
-  bottom: '20px',
-  zIndex: 20,
-  padding: '12px 18px',
-  fontSize: '14px',
-  fontWeight: 700,
-  borderRadius: '999px',
-  border: 'none',
-  background: BLUE,
-  color: '#FFF',
-  boxShadow: '0 4px 14px rgba(0,0,0,0.2)',
-  cursor: 'pointer',
-  fontFamily: 'system-ui, sans-serif'
-};
 
 const panelStyle = {
   position: 'absolute',
-  right: '20px',
-  bottom: '20px',
+  right: '12px',
+  top: '12px',
   zIndex: 20,
   width: '320px',
+  maxWidth: 'calc(100% - 24px)',
   height: '380px',
+  maxHeight: 'calc(100% - 24px)',
   display: 'flex',
   flexDirection: 'column',
   background: 'rgba(255,255,255,0.98)',

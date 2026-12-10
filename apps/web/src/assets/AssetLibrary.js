@@ -11,7 +11,7 @@
 // urls below (or fetch this list from the server instead of hardcoding it).
 
 export const OBJECTS = [
-  { id: 'car', name: 'Car', icon: '🚗', url: '/assets/objects/old_rusty_car.glb', type: 'object' },
+  { id: 'car', name: 'Car', icon: '🚗', url: '/assets/objects/old_rusty_car.glb', type: 'object', vehicle: true },
   { id: 'person', name: 'Man', icon: '👨', url: '/assets/objects/low_poly_person.glb', type: 'object' },
   // Animated (Survey / Walk / Run): stands, and walks when it's the player.
   { id: 'fox', name: 'Fox', icon: '🦊', url: '/assets/objects/fox.glb', type: 'object' },

@@ -14,7 +14,7 @@ import { useKeyboardMovement } from './usekeyboardMovement';
  * no dependency on what's currently selected and works whether the camera
  * is orbiting or already standing inside an environment.
  */
-export function CharacterControls({ onMoveInputChange }) {
+export function CharacterControls({ onMoveInputChange, driving = null, visible = true }) {
   const [isMoving, setIsMoving] = useState(false);
 
   useKeyboardMovement((input) => {
@@ -22,38 +22,84 @@ export function CharacterControls({ onMoveInputChange }) {
     setIsMoving(input.forward || input.backward || input.left || input.right || input.turnLeft || input.turnRight);
   });
 
+  // The keys still work without a character (they walk the camera); the
+  // reminder only shows while you're being someone.
+  if (!visible) return null;
+  const hints = HINTS[driving] || HINTS.walk;
   return (
-    <div style={{ ...hintStyle, opacity: isMoving ? 0.35 : 0.9 }}>
-      <kbd style={kbdStyle}>W</kbd>
-      <kbd style={kbdStyle}>S</kbd> to walk (S reverses, steering like a car) &nbsp;·&nbsp;
-      <kbd style={kbdStyle}>←</kbd>
-      <kbd style={kbdStyle}>→</kbd> to turn &nbsp;·&nbsp;
-      <kbd style={kbdStyle}>A</kbd>
-      <kbd style={kbdStyle}>D</kbd> to step sideways &nbsp;·&nbsp;
-      <kbd style={kbdStyle}>Shift</kbd> to run &nbsp;·&nbsp;
-      <kbd style={kbdStyle}>Space</kbd> to jump (hold to go higher)
+    <div style={{ ...hintStyle, opacity: isMoving ? 0.35 : 0.95 }}>
+      {hints.map(([keys, text]) => (
+        <span key={text} style={itemStyle}>
+          {keys.map((k) => (
+            <kbd key={k} style={kbdStyle}>
+              {k}
+            </kbd>
+          ))}
+          <span>{text}</span>
+        </span>
+      ))}
     </div>
   );
 }
 
+const HINTS = {
+  walk: [
+    [['W', 'S'], 'walk'],
+    [['←', '→'], 'turn'],
+    [['A', 'D'], 'sidestep'],
+    [['Shift'], 'run · tap fast to speed up'],
+    [['Space'], 'jump']
+  ],
+  drive: [
+    [['W'], 'go'],
+    [['S'], 'brake / reverse'],
+    [['←', '→'], 'steer'],
+    [['Shift'], 'tap fast for speed'],
+    [['E'], 'get out']
+  ],
+  ride: [
+    [['W'], 'go'],
+    [['S'], 'stop / back'],
+    [['←', '→'], 'steer'],
+    [['Shift'], 'tap fast for speed'],
+    [['Space'], 'jump'],
+    [['E'], 'get off']
+  ],
+  fly: [
+    [['W', 'S'], 'faster / slower'],
+    [['←', '→'], 'turn'],
+    [['Space'], 'up'],
+    [['C'], 'down'],
+    [['Shift'], 'tap fast for speed'],
+    [['E'], 'get out (landed)']
+  ]
+};
+
+// Bottom of the 3D view (see App's layout).
 const hintStyle = {
   position: 'absolute',
-  bottom: '16px',
+  bottom: '12px',
   left: '50%',
   transform: 'translateX(-50%)',
-  background: 'rgba(0,0,0,0.6)',
+  maxWidth: 'calc(100% - 24px)',
+  boxSizing: 'border-box',
+  background: 'rgba(17,24,39,0.72)',
   color: '#fff',
   fontSize: '12px',
-  padding: '6px 14px',
-  borderRadius: '999px',
+  padding: '6px 12px',
+  borderRadius: '10px',
   pointerEvents: 'none',
   transition: 'opacity 0.2s ease',
   zIndex: 10,
   fontFamily: 'system-ui, sans-serif',
   display: 'flex',
-  alignItems: 'center',
-  gap: '3px'
+  flexWrap: 'wrap',
+  justifyContent: 'center',
+  columnGap: '14px',
+  rowGap: '4px'
 };
+
+const itemStyle = { display: 'inline-flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' };
 
 const kbdStyle = {
   background: 'rgba(255,255,255,0.15)',
