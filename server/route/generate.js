@@ -8,11 +8,14 @@
 //                                  -> 202 { job }   (image is a data: URL)
 //   GET  /api/generate/jobs/:id    -> { job }        poll every ~2 s
 //   GET  /api/generate/models      every model made so far (newest first)
-//   POST /api/generate/rig         { assetId } -> 202 { job }: "make it move".
-//                                  Rigs a Tripo-made model (Mixamo skeleton)
-//                                  and adds idle/walk/run; the result is a new
-//                                  generated model. Practice mode gives back
-//                                  the animated Fox.
+//   POST /api/generate/rig         { asset: { source, id }, name? } -> 202 { job }:
+//                                  "make it move". Gives any .glb the server
+//                                  has (built-in, uploaded to My things, or
+//                                  made by any maker) a skeleton and
+//                                  idle/walk/run/jump, here on the server for
+//                                  free (generate/autoRig.js); the result is a
+//                                  new generated model. { assetId } alone
+//                                  still means a generated model.
 //
 // The finished model is served from /api/generated/<assetId>.glb (see
 // server/index.js) and saved in scenes as { source: 'generated', id }.
@@ -25,7 +28,80 @@ import { createPracticeProvider } from '../generate/providers/practice.js';
 import { checkPrompt } from '../generate/promptFilter.js';
 import { cleanSessionId, takeTurn, limitsSummary } from '../generate/limits.js';
 import { startJob, getJob, publicJob } from '../generate/jobs.js';
-import { listModels, readModelMeta } from '../generate/storage.js';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { listModels, readModelMeta, isAssetId, GENERATED_DIR } from '../generate/storage.js';
+import { UPLOADS_DIR, isUploadId } from '../library/storage.js';
+import { getAssetById } from '../../apps/web/src/assets/AssetLibrary.js';
+import { autoRig, RigError } from '../generate/autoRig.js';
+import { GenerationError } from '../generate/errors.js';
+
+const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'apps', 'web', 'public');
+const MAX_RIG_BYTES = 60 * 1024 * 1024; // as for generated models
+
+// What a child sees when a model can't learn to move.
+const RIG_MESSAGES = {
+  'already moves': 'It can already move!',
+  "can't tell where its legs are":
+    "I couldn't find its legs. This works for characters standing on two legs, or animals on four, facing forwards.",
+  default: "This one can't learn to move. Characters and animals with clear arms and legs work best."
+};
+
+// "Make it move", as a job like any other: free, and done on this server.
+const autoRigger = {
+  id: 'autorig',
+  concurrency: 2,
+  async run({ glb }, report) {
+    await report({ stage: 'Finding its arms and legs', progress: 20 });
+    try {
+      const { glb: rigged } = await autoRig(glb);
+      await report({ stage: 'Teaching it to move', progress: 80 });
+      return { glb: rigged, preview: null, taskId: null };
+    } catch (err) {
+      if (err instanceof RigError) {
+        throw new GenerationError(`autoRig: ${err.message}`, RIG_MESSAGES[err.message] || RIG_MESSAGES.default);
+      }
+      throw err;
+    }
+  }
+};
+
+/**
+ * The .glb file behind a scene asset ref, or an error message. Only files
+ * the server itself holds: built-in models, My things uploads, and
+ * generated models.
+ */
+async function findModelFile(ref) {
+  const { source, id } = ref || {};
+  let file = null;
+  let name = null;
+  if (source === 'generated' && isAssetId(id)) {
+    const meta = await readModelMeta(id);
+    if (!meta) return { error: "That model can't be found." };
+    if (meta.mode === 'rig') return { error: 'It can already move!' };
+    file = path.join(GENERATED_DIR, `${id}.glb`);
+    name = meta.name;
+  } else if (source === 'upload' && isUploadId(id)) {
+    file = path.join(UPLOADS_DIR, `${id}.glb`);
+  } else if (source === 'builtin') {
+    const url = getAssetById(String(id || ''))?.url || '';
+    if (!/^\/assets\/[\w./-]+\.glb$/i.test(url) || url.includes('..')) {
+      return { error: 'Only single-file .glb models can learn to move.' };
+    }
+    file = path.join(PUBLIC_DIR, url);
+    name = getAssetById(id).name;
+  } else {
+    return { error: "That model can't be found." };
+  }
+  try {
+    const stat = await fs.stat(file);
+    if (stat.size > MAX_RIG_BYTES) return { error: 'That model is too big to learn to move.' };
+    return { glb: await fs.readFile(file), name };
+  } catch {
+    return { error: "That model can't be found." };
+  }
+}
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
@@ -98,38 +174,15 @@ router.post('/', (req, res) => {
 
 router.post('/rig', async (req, res, next) => {
   try {
-    const source = await readModelMeta(String(req.body?.assetId || ''));
-    if (!source) return res.status(404).json({ error: "That model can't be found." });
-    if (source.mode === 'rig') return res.status(400).json({ error: 'It can already move!' });
+    const ref = req.body?.asset || { source: 'generated', id: String(req.body?.assetId || '') };
+    const model = await findModelFile(ref);
+    if (model.error) return res.status(400).json({ error: model.error });
+    const name = String(req.body?.name || model.name || 'My model').slice(0, 40);
 
-    // Tripo can only rig models it made itself (it needs the original task).
-    const tripo = providerById.get('tripo');
-    const practice = providerById.get('practice');
-    const madeByTripo = source.provider === 'tripo' && source.providerTaskId;
-    let rigger = null;
-    if (madeByTripo && tripo.status().available) rigger = tripo;
-    else if (practice.status().available) rigger = practice;
-    if (!rigger) {
-      return res.status(400).json({
-        error: madeByTripo
-          ? 'Making things move is not set up yet. Ask a grown-up to add the Tripo key.'
-          : 'Only things made with the Tripo maker can learn to move.'
-      });
-    }
-
-    const sessionId = sessionOf(req);
-    const refused = takeTurn(sessionId);
-    if (refused) return res.status(429).json({ error: refused });
-
-    // startJob runs provider.run(); this wrapper makes it run the rig steps
-    // on the same per-provider queue.
-    const rigJob = {
-      id: rigger.id,
-      concurrency: rigger.concurrency,
-      run: (_input, report, signal) => rigger.rig(source.providerTaskId, report, signal)
-    };
-    const job = startJob(rigJob, { mode: 'rig', prompt: `${source.name || 'My model'} (moving)`, sessionId });
-    res.status(202).json({ job: publicJob(job), limits: limitsSummary(sessionId) });
+    // Free and local, so it doesn't use up the AI maker's turns.
+    const rigJob = { ...autoRigger, run: (_input, report, signal) => autoRigger.run(model, report, signal) };
+    const job = startJob(rigJob, { mode: 'rig', prompt: `${name} (moving)`, sessionId: null });
+    res.status(202).json({ job: publicJob(job), limits: limitsSummary(sessionOf(req)) });
   } catch (err) {
     next(err);
   }

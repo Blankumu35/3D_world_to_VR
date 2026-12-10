@@ -6,6 +6,7 @@ import {
   hintStyle,
   rowStyle,
   chipStyle,
+  chipActiveStyle,
   checkboxLabelStyle,
   numberInputStyle,
   MUTED
@@ -28,6 +29,15 @@ function formatTime(hours) {
 
 const isDaytime = (hours) => hours >= 6 && hours <= 18;
 
+const WEATHER_CHOICES = [
+  { id: 'clear', label: '☀️ Clear' },
+  { id: 'cloudy', label: '⛅ Cloudy' },
+  { id: 'rain', label: '🌧️ Rain' },
+  { id: 'storm', label: '⛈️ Storm' },
+  { id: 'snow', label: '❄️ Snow' },
+  { id: 'fog', label: '🌫️ Fog' }
+];
+
 /**
  * EnvironmentPanel ("World" tab of SidePanel)
  * Sky, sun & moon, and ground controls. Talks to AppManager only through
@@ -45,6 +55,10 @@ export function EnvironmentPanel({
   shadows,
   onSetTimeOfDay,
   onSetShadows,
+  ambience,
+  onAmbienceChange,
+  weather,
+  onWeatherChange,
   isBusy
 }) {
   const skyFileInputRef = useRef(null);
@@ -107,6 +121,63 @@ export function EnvironmentPanel({
           Shadows
         </label>
       </div>
+
+      {/* ---- Weather ---- */}
+      {onWeatherChange && (
+        <div style={sectionStyle}>
+          <span style={sectionLabelStyle}>Weather</span>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
+            {WEATHER_CHOICES.map((w) => (
+              <button
+                key={w.id}
+                style={weather === w.id ? chipActiveStyle : chipStyle}
+                onClick={() => onWeatherChange(w.id)}
+                aria-pressed={weather === w.id}
+              >
+                {w.label}
+              </button>
+            ))}
+          </div>
+          <p style={hintStyle}>
+            Walk past the edge of the world, through the shimmering curtain, to step into another dimension.
+          </p>
+        </div>
+      )}
+
+      {/* ---- Life and sound ---- */}
+      {ambience && onAmbienceChange && (
+        <div style={sectionStyle}>
+          <span style={sectionLabelStyle}>Life and sound</span>
+          <label style={checkboxLabelStyle}>
+            <input type="checkbox" checked={ambience.birds} onChange={(e) => onAmbienceChange({ birds: e.target.checked })} />
+            🐦 Birds flying overhead
+          </label>
+          <label style={checkboxLabelStyle}>
+            <input type="checkbox" checked={ambience.sounds} onChange={(e) => onAmbienceChange({ sounds: e.target.checked })} />
+            🔊 Nature sounds
+          </label>
+          {ambience.sounds && (
+            <label style={{ ...rowStyle, gap: '8px', fontSize: '13px', marginTop: '4px' }}>
+              <span aria-hidden="true">🔈</span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={ambience.volume}
+                onChange={(e) => onAmbienceChange({ volume: Number(e.target.value) })}
+                aria-label="Sound volume"
+                style={{ flex: 1 }}
+              />
+              <span aria-hidden="true">🔊</span>
+            </label>
+          )}
+          <p style={hintStyle}>
+            Wind and birdsong by day, crickets at night, and footsteps when you walk. Sound starts after your first click.
+            To make a character or animal walk about by itself, pick it in 🧸 Things.
+          </p>
+        </div>
+      )}
 
       {/* ---- Sky ---- */}
       <div style={sectionStyle}>

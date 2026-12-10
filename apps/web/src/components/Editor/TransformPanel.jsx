@@ -41,6 +41,7 @@ export function TransformPanel({
   onMakeItMove,
   onSetVehicle,
   onFlipPart,
+  onSetWander,
   partPicking
 }) {
   if (!selection) {
@@ -164,15 +165,30 @@ export function TransformPanel({
         </div>
       </div>
 
-      {selection.type !== 'environment' && (selection.animated || (onMakeItMove && selection.source === 'generated')) && (
+      {selection.type !== 'environment' && !selection.isPart && (selection.animated || onMakeItMove) && (
         <div style={sectionStyle}>
           <span style={sectionLabelStyle}>Moving</span>
           {selection.animated ? (
-            <p style={{ ...hintStyle, marginTop: 0 }}>
-              🏃 This one moves. Pick it in the 🎮 Player tab and walk around to see it walk.
-            </p>
-          ) : (
+            <>
+              <p style={{ ...hintStyle, marginTop: 0 }}>
+                🏃 This one moves. Pick it in the 🎮 Player tab and walk around to see it walk.
+              </p>
+              {onSetWander && (
+                <label style={{ display: 'flex', gap: '8px', alignItems: 'center', fontSize: '13px', marginTop: '8px', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={!!selection.wander} onChange={(e) => onSetWander(e.target.checked)} />
+                  🚶 Walks about by itself
+                </label>
+              )}
+              {selection.wander && (
+                <p style={hintStyle}>It stands still while it's picked here, so you can move it. Click ← All things to let it go.</p>
+              )}
+            </>
+          ) : RIGGABLE_SOURCES.has(selection.source) ? (
             <MakeItMoveButton key={selection.id} onMakeItMove={onMakeItMove} />
+          ) : (
+            <p style={{ ...hintStyle, marginTop: 0 }}>
+              To make this one move, first keep it with <strong>⭐ Save to My things</strong> below.
+            </p>
           )}
         </div>
       )}
@@ -252,7 +268,7 @@ function MakeItMoveButton({ onMakeItMove }) {
         {state.status === 'working' ? '⏳ Working on it' : '🦴 Make it move'}
       </button>
       <p style={{ ...hintStyle, color: state.status === 'error' ? '#B91C1C' : MUTED }}>
-        {state.message || 'Gives characters and animals bones, so they can stand, walk and run. Takes about a minute.'}
+        {state.message || 'Gives characters (two legs) and animals (four legs) bones, so they can stand, walk, run and jump. Free, and takes a few seconds.'}
       </p>
     </>
   );
@@ -530,3 +546,6 @@ function PartPicker({ envName, picking }) {
 function metres(m) {
   return m >= 10 ? `${Math.round(m)} m` : `${m.toFixed(1)} m`;
 }
+
+// Models the server holds a copy of, so it can send them off to be rigged.
+const RIGGABLE_SOURCES = new Set(['generated', 'builtin', 'upload']);

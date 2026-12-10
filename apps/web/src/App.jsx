@@ -141,6 +141,9 @@ export function App() {
   // Picking something to take out of an environment (see
   // AppManager.startPartPicking): { envId, envName, reach, found, error } | null.
   const [partPick, setPartPick] = useState(null);
+  // Birds and nature sounds ({ birds, sounds, volume }), mirrored from the engine.
+  const [ambience, setAmbienceState] = useState(null);
+  const [weather, setWeatherState] = useState('clear');
   // The current player's (or driven vehicle's) top speed and pick-up, and
   // how fast it's going right now ({ speed, boost }).
   const [playerMovement, setPlayerMovement] = useState(null);
@@ -158,6 +161,8 @@ export function App() {
     // means Canvas3D never needs to know this feature exists.
     engineInstance.setInteractionPromptHandler(setInteractionPrompt);
     engineInstance.setPartPickHandler(setPartPick);
+    setAmbienceState(engineInstance.getAmbience());
+    setWeatherState(engineInstance.getWeather());
     engineInstance.setSpeedChangeHandler(setSpeedInfo);
     engineInstance.setDrivingChangeHandler((d) => {
       setDriving(d);
@@ -378,10 +383,10 @@ export function App() {
     if (!engine || !selection) return null;
     const entityId = selection.id;
     const before = engine.getTransform(entityId);
-    if (!before || before.source !== 'generated') {
-      throw new Error('Only things made with the AI maker can learn to move.');
+    if (!before || !before.assetId || !['generated', 'builtin', 'upload'].includes(before.source)) {
+      throw new Error('Keep it in My things first, then it can learn to move.');
     }
-    const { job } = await startRig(before.assetId);
+    const { job } = await startRig({ source: before.source, id: before.assetId }, before.name);
     onProgress?.(job);
     const done = await waitForJob(job.id, onProgress);
     if (done.status !== 'done') throw new Error(done.error || 'It could not learn to move.');
@@ -469,6 +474,22 @@ export function App() {
     if (!engine || !movingId) return;
     engine.setMovement(movingId, partial);
     setPlayerMovement(engine.getMovement(movingId));
+  };
+  const handleAmbienceChange = (partial) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setAmbience(partial);
+    setAmbienceState(engine.getAmbience());
+  };
+  const handleWeatherChange = (type) => {
+    engineRef.current?.setWeather(type);
+    setWeatherState(engineRef.current?.getWeather() || 'clear');
+  };
+  const handleSetWander = (on) => {
+    const engine = engineRef.current;
+    if (!engine || !selection) return;
+    engine.setWander(selection.id, on);
+    setSelection(engine.getTransform(selection.id));
   };
   const handleFlipPart = (flip) => {
     const engine = engineRef.current;
@@ -600,6 +621,8 @@ export function App() {
       setPlayerView(engine.playerView);
       setWorldTitle(engine.sceneMeta.title);
       setLighting({ ...engine.environmentState.lighting });
+      setAmbienceState(engine.getAmbience());
+      setWeatherState(engine.getWeather());
       setSkyType(engine.environmentState.sky.type);
       return warnings;
     } finally {
@@ -701,6 +724,8 @@ export function App() {
     setSelection(null);
     setWorldTitle(DEFAULT_TITLE);
     setLighting({ ...engine.environmentState.lighting });
+    setAmbienceState(engine.getAmbience());
+    setWeatherState(engine.getWeather());
     setSkyType(engine.environmentState.sky.type);
     clearAutosave();
     lastFingerprintRef.current = null;
@@ -834,6 +859,10 @@ export function App() {
                 shadows={lighting.shadows}
                 onSetTimeOfDay={handleSetTimeOfDay}
                 onSetShadows={handleSetShadows}
+                ambience={ambience}
+                onAmbienceChange={handleAmbienceChange}
+                weather={weather}
+                onWeatherChange={handleWeatherChange}
                 isBusy={isImporting}
               />
             )
@@ -859,6 +888,7 @@ export function App() {
                 onMakeItMove={handleMakeItMove}
                 onSetVehicle={handleSetVehicle}
                 onFlipPart={handleFlipPart}
+                onSetWander={handleSetWander}
                 partPicking={partPicking}
               />
             ) : (

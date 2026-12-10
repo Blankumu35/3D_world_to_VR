@@ -71,11 +71,12 @@ export function startGeneration(input) {
  * idle/walk/run. Returns { job } to poll with waitForJob; the finished job's
  * assetId is a new generated model.
  */
-export function startRig(assetId) {
+/** "Make it move" for a model: asset is its scene ref ({ source, id }). */
+export function startRig(asset, name) {
   return request('/api/generate/rig', {
     method: 'POST',
     headers: headers(true),
-    body: JSON.stringify({ assetId })
+    body: JSON.stringify({ asset, name })
   });
 }
 

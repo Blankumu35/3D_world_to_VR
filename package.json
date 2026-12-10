@@ -10,6 +10,9 @@
     "server": "node --watch server/index.js"
   },
   "dependencies": {
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
     "@gradio/client": "^2.7.1",
     "@huggingface/inference": "^4.13.32",
     "@playcanvas/react": "^0.11.5",

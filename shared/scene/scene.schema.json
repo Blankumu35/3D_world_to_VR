@@ -227,6 +227,44 @@
               "type": "boolean"
             }
           }
+        },
+        "ambience": {
+          "description": "Life and sound: birds flying overhead, nature sounds (wind, birdsong by day, crickets at night) and their volume (0 to 1). Missing means all on.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "birds": {
+              "type": "boolean"
+            },
+            "sounds": {
+              "type": "boolean"
+            },
+            "volume": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          }
+        },
+        "weather": {
+          "description": "The weather. Missing means clear.",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "enum": [
+                "clear",
+                "cloudy",
+                "rain",
+                "storm",
+                "snow",
+                "fog"
+              ]
+            }
+          }
         }
       }
     },
@@ -360,34 +398,78 @@
           "minimum": -100,
           "maximum": 100
         },
+        "wander": {
+          "description": "True if it walks about by itself (characters and animals that can move).",
+          "type": "boolean"
+        },
         "vehicle": {
           "description": "How characters use it: drive (inside), ride (on top) or fly. true is the same as drive (older worlds).",
           "oneOf": [
-            { "type": "boolean" },
-            { "enum": ["drive", "ride", "fly"] }
+            {
+              "type": "boolean"
+            },
+            {
+              "enum": [
+                "drive",
+                "ride",
+                "fly"
+              ]
+            }
           ]
         },
         "movement": {
           "description": "Its own top speed (m/s, reached by tapping Shift again and again) and pick-up (how quickly speed builds, 1 = normal).",
           "type": "object",
-          "required": ["topSpeed", "pickup"],
+          "required": [
+            "topSpeed",
+            "pickup"
+          ],
           "additionalProperties": false,
           "properties": {
-            "topSpeed": { "type": "number", "minimum": 0, "maximum": 1000 },
-            "pickup": { "type": "number", "minimum": 0.05, "maximum": 20 }
+            "topSpeed": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000
+            },
+            "pickup": {
+              "type": "number",
+              "minimum": 0.05,
+              "maximum": 20
+            }
           }
         },
         "part": {
           "description": "Taken out of an environment in this world: which one, and the triangle that was clicked (numbered in the environment's model), so it can be taken out again on load.",
           "type": "object",
-          "required": ["of", "mesh", "triangle", "reach"],
+          "required": [
+            "of",
+            "mesh",
+            "triangle",
+            "reach"
+          ],
           "additionalProperties": false,
           "properties": {
-            "of": { "$ref": "#/$defs/entityId" },
-            "mesh": { "type": "integer", "minimum": 0 },
-            "triangle": { "type": "integer", "minimum": 0 },
-            "reach": { "enum": ["piece", "thing", "more"] },
-            "flip": { "type": "boolean" }
+            "of": {
+              "$ref": "#/$defs/entityId"
+            },
+            "mesh": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "triangle": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reach": {
+              "enum": [
+                "piece",
+                "thing",
+                "more"
+              ]
+            },
+            "flip": {
+              "type": "boolean"
+            }
           }
         },
         "interaction": {

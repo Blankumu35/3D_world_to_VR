@@ -36,16 +36,6 @@ export function createPracticeProvider(env = process.env) {
         : { available: false, reason: 'Set GENERATION_PRACTICE=1 in .env to turn on practice mode.' };
     },
 
-    /** Practice "make it move": gives back the animated Fox after a pause. */
-    async rig(_sourceTaskId, report, signal) {
-      for (const [stage, progress] of [['Checking its shape', 10], ['Adding bones', 35], ['Teaching it to move', 65]]) {
-        await report({ stage, progress });
-        await sleep(stepMs, signal);
-      }
-      const glb = await fs.readFile(path.join(OBJECTS_DIR, 'fox.glb'));
-      return { glb, preview: null, taskId: 'practice:fox.glb' };
-    },
-
     async run({ mode, prompt, image }, report, signal) {
       const stages = mode === 'text'
         ? ['Drawing a picture', 'Building in 3D', 'Building in 3D', 'Making the model file']
@@ -54,8 +44,8 @@ export function createPracticeProvider(env = process.env) {
         await report({ stage: stages[i], progress: 10 + i * 22 });
         await sleep(stepMs, signal);
       }
-      // fox.glb is skipped: it already moves, and is what practice "make it
-      // move" gives back, so a practice model should start out still.
+      // fox.glb is skipped: it already moves, so a practice model should
+      // start out still (and can then learn to move).
       const files = (await fs.readdir(OBJECTS_DIR)).filter((f) => f.endsWith('.glb') && f !== 'fox.glb');
       if (!files.length) throw new Error('No built-in .glb models to practise with');
       // Same prompt -> same model, so repeated tests are predictable.

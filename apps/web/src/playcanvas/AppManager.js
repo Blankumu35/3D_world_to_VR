@@ -9,6 +9,10 @@ import {
   ENVIRONMENT_DETAIL
 } from './collisionShape.js';
 import { rasterize } from './heightColumns.js';
+import { Ambience } from './ambience.js';
+import { Birds } from './birds.js';
+import { Weather, WEATHER_TYPES } from './weather.js';
+import { Otherworld } from './otherworld.js';
 import { raycastEnvironment, selectPart, buildPartEntity, removeFromEnvironment, PART_REACH } from './environmentParts.js';
 import { validateScene } from '../../../../shared/scene/validateScene.js';
 import { migrateScene, CURRENT_SCENE_VERSION } from '../../../../shared/scene/migrate.js';
@@ -51,9 +55,20 @@ function defaultEnvironmentState() {
   return {
     sky: { type: 'dynamic' },
     ground: { type: 'color', color: rgbToHex(DEFAULT_GROUND_COLOR) },
-    lighting: { ...DEFAULT_LIGHTING }
+    lighting: { ...DEFAULT_LIGHTING },
+    ambience: { ...DEFAULT_AMBIENCE },
+    weather: { type: 'clear' }
   };
 }
+
+// The other dimension past the world's edge: its sky and mist.
+const OTHERWORLD_SKY = { top: [10, 4, 32], bottom: [70, 32, 110] };
+const OTHERWORLD_AMBIENT = [0.22, 0.14, 0.38];
+// How far players and vehicles can go in any direction (the other dimension goes on a long way).
+const FAR_LIMIT = 1000;
+
+// Life and sound in a new world: birds overhead and nature sounds, on.
+export const DEFAULT_AMBIENCE = { birds: true, sounds: true, volume: 0.5 };
 
 const lerp = (a, b, t) => a + (b - a) * t;
 const lerp3 = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
@@ -210,6 +225,8 @@ const BOOST_PER_TAP = 0.15; // share of the way to top speed, at pick-up 1
 const BOOST_HOLD = 0.5; // seconds after a tap before the boost starts fading
 const BOOST_FADE = 0.35; // per second
 const MAX_SUBSTEPS = 80;
+const WANDER_RADIUS = 7; // metres from where it started
+const WANDER_TURN = 140; // degrees per second
 const VEHICLE_REACH = 1.2; // how close a character must be to a vehicle's side to get in
 const FLY_CEILING = 150; // metres
 const PART_PICK_COLOR = new pc.Color(1, 0.55, 0.1);
@@ -458,6 +475,20 @@ export class AppManager {
     this.app.root.addChild(this.ground);
     this.ground.setLocalScale(120, 1, 120);
 
+    // Life and sound (see setAmbience).
+    this.birds = new Birds(this.app);
+    this.ambience = new Ambience();
+    this.applyAmbience();
+
+    // Weather, and the other dimension past the world's edge.
+    this.weather = new Weather(this.app);
+    this.weather.onThunder = (delay) => this.ambience?.thunder(delay);
+    this.weather.setType(this.environmentState.weather.type);
+    this.otherworld = new Otherworld(this.app);
+    this.dimension = 0;
+    this.worldArea = null;
+    this.app.scene.fog.type = pc.FOG_LINEAR;
+
     this.resizeHandler = () => {
       if (this.app && this.canvas.clientWidth && this.canvas.clientHeight) this.app.updateCanvasSize();
     };
@@ -475,7 +506,11 @@ export class AppManager {
     this.updateHandler = (dt) => {
       this.updateXR();
       this.stepCharacterMovement(dt);
+      this.stepWanderers(dt);
       this.updateAnimations();
+      this.birds?.update(dt);
+      this.ambience?.update(dt, this.playerSounds());
+      this.updateAtmosphere(dt);
       this.drawSelectionOutline();
       this.drawPartPick();
       this.updateInteractionPrompt();
@@ -651,6 +686,7 @@ export class AppManager {
     sky.addComponent('render', { type: 'sphere', castShadows: false, receiveShadows: false });
     const mat = new pc.StandardMaterial();
     mat.cull = pc.CULLFACE_FRONT; // see the inside of the sphere
+    mat.useFog = false; // the sky is what the fog fades into
     mat.diffuse = new pc.Color(0, 0, 0); // scene lights shouldn't tint it
     mat.update();
     sky.render.meshInstances[0].material = mat;
@@ -789,6 +825,7 @@ export class AppManager {
     });
     const mat = new pc.StandardMaterial();
     mat.useLighting = false; // a light source shouldn't be shaded itself
+    mat.useFog = false;
     mat.diffuse = new pc.Color(0, 0, 0);
     mat.update();
     disc.render.meshInstances[0].material = mat;
@@ -815,6 +852,8 @@ export class AppManager {
     if (!this.app || !this.sun) return;
     const { timeOfDay, shadows } = this.environmentState.lighting;
     const sky = computeSkyLight(timeOfDay);
+    this.birds?.setTimeOfDay(timeOfDay);
+    this.ambience?.setTimeOfDay(timeOfDay);
 
     // Direction from the scene towards the sun/moon.
     const e = sky.elevation * pc.math.DEG_TO_RAD;
@@ -829,15 +868,39 @@ export class AppManager {
     const q = axis.lengthSq() < 1e-8 ? new pc.Quat() : new pc.Quat().setFromAxisAngle(axis.normalize(), angle);
     this.sun.setRotation(q);
 
+    // Weather and the other dimension change the light, the sky and the
+    // fog: clouds dim the sun and grey the sky; past the world's edge it all
+    // turns violet; lightning flashes everything white for a moment.
+    const atm = this.weather?.state() || { overcast: 0, fogNear: 160, fogFar: 480, flash: 0 };
+    const d = this.dimension || 0;
+    const flash = atm.flash || 0;
     this.sun.light.color = new pc.Color(...sky.color);
-    this.sun.light.intensity = sky.intensity;
-    this.sun.light.castShadows = shadows;
-    this.app.scene.ambientLight = new pc.Color(...sky.ambient);
+    this.sun.light.intensity = sky.intensity * (1 - 0.65 * atm.overcast) * (1 - 0.7 * d) + flash * 1.5;
+    this.sun.light.castShadows = shadows && atm.overcast < 0.6;
+    const ambient = lerp3(sky.ambient.map((c) => c * (1 - 0.15 * atm.overcast)), OTHERWORLD_AMBIENT, d).map((c) => c + flash * 0.5);
+    this.app.scene.ambientLight = new pc.Color(...ambient);
 
+    const colours = computeSkyColors(timeOfDay);
+    const grey = (rgb) => {
+      const g = (rgb[0] + rgb[1] + rgb[2]) / 3;
+      return lerp3(rgb, [g * 0.95, g, g * 1.05], 0.75 * atm.overcast).map((c) => c * (1 - 0.35 * atm.overcast));
+    };
+    const tint = (hex, other) => {
+      const c = lerp3(grey(hexToRgb255(hex)), other, d).map((v) => Math.min(255, v + flash * 120));
+      return c;
+    };
+    const top = tint(colours.top, OTHERWORLD_SKY.top);
+    const bottom = tint(colours.bottom, OTHERWORLD_SKY.bottom);
     if (this.environmentState.sky.type === 'dynamic') {
-      const { top, bottom } = computeSkyColors(timeOfDay);
-      this.drawSkyGradient(top, bottom);
+      this.drawSkyGradient(rgb255ToHex(top), rgb255ToHex(bottom));
     }
+    // The fog fades into the horizon's colour, so far things melt into the sky.
+    const fog = this.app.scene.fog;
+    fog.color = new pc.Color(bottom[0] / 255, bottom[1] / 255, bottom[2] / 255);
+    fog.start = lerp(atm.fogNear, 6, d);
+    fog.end = lerp(atm.fogFar, 120, d);
+    this.otherworld?.setVisibility(Math.min(1, Math.max(0.12, (fog.end - 40) / 260)));
+    if (this.celestial) this.celestial.enabled = atm.overcast < 0.6 && d < 0.5;
 
     if (this.celestial) {
       const mat = this.celestial.render.meshInstances[0].material;
@@ -942,6 +1005,7 @@ export class AppManager {
   }
 
   emitEntitiesChange() {
+    this.refreshWorldArea();
     this.onEntitiesChange?.(this.listSceneItems());
   }
 
@@ -1172,21 +1236,14 @@ export class AppManager {
    * they're bigger. Returns true if it had to stop at the edge (so Flash
    * speed can't run off into the sky).
    */
-  clampToWorld(pos, margin = 0) {
-    let half = { minX: -30, maxX: 30, minZ: -30, maxZ: 30 };
-    const g = this.ground?.getLocalScale();
-    if (g) half = { minX: -g.x / 2, maxX: g.x / 2, minZ: -g.z / 2, maxZ: g.z / 2 };
-    this.entities.forEach((record) => {
-      if (record.type !== 'environment') return;
-      const box = this.getWorldAabb(record.entity);
-      if (!box) return;
-      half.minX = Math.min(half.minX, box.center.x - box.halfExtents.x);
-      half.maxX = Math.max(half.maxX, box.center.x + box.halfExtents.x);
-      half.minZ = Math.min(half.minZ, box.center.z - box.halfExtents.z);
-      half.maxZ = Math.max(half.maxZ, box.center.z + box.halfExtents.z);
-    });
-    const x = pc.math.clamp(pos.x, half.minX + margin, half.maxX - margin);
-    const z = pc.math.clamp(pos.z, half.minZ + margin, half.maxZ - margin);
+  clampToWorld(pos, margin = 0, { inside = false } = {}) {
+    // Players and vehicles may go on past the edge, into the other dimension
+    // (a very long way); wanderers stay in the world itself.
+    const area = inside
+      ? this.worldArea || (this.worldArea = this.computeWorldArea())
+      : { minX: -FAR_LIMIT, maxX: FAR_LIMIT, minZ: -FAR_LIMIT, maxZ: FAR_LIMIT };
+    const x = pc.math.clamp(pos.x, area.minX + margin, area.maxX - margin);
+    const z = pc.math.clamp(pos.z, area.minZ + margin, area.maxZ - margin);
     const hit = x !== pos.x || z !== pos.z;
     pos.x = x;
     pos.z = z;
@@ -2045,6 +2102,7 @@ export class AppManager {
       driving: this.driving?.vehicleId === assetId,
       // Taken out of an environment: can't be kept in My things (its model is the whole place).
       isPart: !!record.part,
+      wander: !!record.wander,
       flipped: !!record.part?.flip
     };
   }
@@ -2227,6 +2285,7 @@ export class AppManager {
       const anim = record.animation;
       if (!anim) return;
       let want = anim.idle;
+      if (record.wanderState?.moving && id !== this.activePlayerId) want = anim.walk || anim.idle;
       if (id === this.activePlayerId) {
         const ry = record.rotation[1] * pc.math.DEG_TO_RAD;
         const backing = groundSpeed > 0 && Math.sin(ry) * v.x + Math.cos(ry) * v.z < -0.3 * groundSpeed;
@@ -2768,6 +2827,193 @@ export class AppManager {
     );
   }
 
+  // ------------------------------------------------------------------
+  // Life and sound: birds overhead and nature sounds (whole world, saved
+  // with it), and characters or animals that wander about by themselves
+  // (each one's own setting, saved with it).
+  // ------------------------------------------------------------------
+
+  getAmbience() {
+    return { ...this.environmentState.ambience };
+  }
+
+  getWeather() {
+    return this.environmentState.weather.type;
+  }
+
+  /** 'clear' | 'cloudy' | 'rain' | 'storm' | 'snow' | 'fog'. Saved with the world. */
+  setWeather(type) {
+    const t = WEATHER_TYPES.includes(type) ? type : 'clear';
+    this.environmentState.weather = { type: t };
+    this.weather?.setType(t);
+    this.ambience?.setWeather(t);
+    this.applyLighting();
+  }
+
+  /**
+   * The world's own area: the ground, or the places in it if they're
+   * bigger. Its edge is where the other dimension starts. Worked out again
+   * whenever things are added, removed or moved about.
+   */
+  computeWorldArea() {
+    const g = this.ground?.getLocalScale() || { x: 120, z: 120 };
+    const area = { minX: -g.x / 2, maxX: g.x / 2, minZ: -g.z / 2, maxZ: g.z / 2 };
+    this.entities.forEach((record) => {
+      if (record.type !== 'environment') return;
+      const box = this.getWorldAabb(record.entity);
+      if (!box) return;
+      area.minX = Math.min(area.minX, box.center.x - box.halfExtents.x);
+      area.maxX = Math.max(area.maxX, box.center.x + box.halfExtents.x);
+      area.minZ = Math.min(area.minZ, box.center.z - box.halfExtents.z);
+      area.maxZ = Math.max(area.maxZ, box.center.z + box.halfExtents.z);
+    });
+    return area;
+  }
+
+  refreshWorldArea() {
+    this.worldArea = this.computeWorldArea();
+    this.otherworld?.setBounds(this.worldArea);
+  }
+
+  /** Per frame: weather moves, and the other dimension fades in or out around the player. */
+  updateAtmosphere(dt) {
+    if (!this.camera) return;
+    const cam = this.camera.getPosition();
+    let relight = this.weather ? this.weather.update(dt, cam) : false;
+    const player = this.activePlayerId && this.entities.get(this.activePlayerId);
+    const where = player ? player.entity.getPosition() : this.insideTarget || cam;
+    const depth = this.otherworld ? this.otherworld.amount(where) : 0;
+    if (Math.abs(depth - this.dimension) > 0.01 || (depth === 0) !== (this.dimension === 0) || (depth === 1) !== (this.dimension === 1)) {
+      this.dimension = depth;
+      this.ambience?.setDimension(depth);
+      relight = true;
+    }
+    this.otherworld?.update(dt, cam, this.dimension);
+    const groundMat = this.ground?.render?.meshInstances[0]?.material;
+    if (groundMat && this.otherworld) {
+      this.otherworld.setGroundColor(groundMat.diffuseMap ? new pc.Color(0.45, 0.45, 0.45) : groundMat.diffuse);
+    }
+    if (relight) this.applyLighting();
+  }
+
+  /** partial: { birds?: boolean, sounds?: boolean, volume?: 0..1 } */
+  setAmbience(partial = {}) {
+    const a = { ...this.environmentState.ambience };
+    if (typeof partial.birds === 'boolean') a.birds = partial.birds;
+    if (typeof partial.sounds === 'boolean') a.sounds = partial.sounds;
+    if (Number.isFinite(partial.volume)) a.volume = pc.math.clamp(partial.volume, 0, 1);
+    this.environmentState.ambience = a;
+    this.applyAmbience();
+  }
+
+  applyAmbience() {
+    const a = this.environmentState.ambience || DEFAULT_AMBIENCE;
+    this.birds?.setEnabled(a.birds);
+    this.ambience?.setEnabled(a.sounds);
+    this.ambience?.setVolume(a.volume);
+  }
+
+  /** What the player is doing, for footsteps and the engine hum. */
+  playerSounds() {
+    if (this.isInVR()) return {};
+    if (this.driving) {
+      // Riding an animal: its hooves. Driving or flying: the engine.
+      return this.driving.mode === 'ride'
+        ? { walkSpeed: Math.abs(this.driving.speed) }
+        : { driveSpeed: this.driving.speed };
+    }
+    const speed = Math.hypot(this.moveVelocity.x, this.moveVelocity.z);
+    const player = this.activePlayerId && this.entities.get(this.activePlayerId);
+    if (!player) return { walkSpeed: speed }; // walking about as yourself
+    // Being a car (or anything that drives) yourself: the engine, not feet.
+    if (player.vehicle && player.vehicle !== 'ride') return { driveSpeed: speed };
+    // Only things with legs make footsteps; a box sliding along doesn't.
+    if (!player.animation || this.vertical?.airborne) return {};
+    return { walkSpeed: speed };
+  }
+
+  /** Lets a character or animal that can move walk about by itself. */
+  setWander(assetId, on) {
+    const record = this.entities.get(assetId);
+    if (!record || record.type === 'environment') return false;
+    record.wander = !!on && !!record.animation;
+    record.wanderState = null;
+    this.emitTransform(assetId);
+    return true;
+  }
+
+  /**
+   * One frame for every wanderer: stroll to a spot near where it started,
+   * stop for a moment, pick another. Walls and other things turn it back;
+   * it never walks off the world. A wanderer you're controlling, driving,
+   * or have selected (to move it) stays put.
+   */
+  stepWanderers(dt) {
+    dt = Math.min(dt, 0.05);
+    const player = this.activePlayerId && this.entities.get(this.activePlayerId);
+    const playerPos = player ? player.entity.getPosition() : null;
+    this.entities.forEach((record, id) => {
+      if (!record.wander || !record.animation || !record.entity.enabled) return;
+      if (id === this.activePlayerId || id === this.selectedId || this.driving?.vehicleId === id || this.driving?.driverId === id) {
+        if (record.wanderState) record.wanderState.moving = false;
+        return;
+      }
+      const pos = record.entity.getPosition().clone();
+      const st = (record.wanderState ||= { home: { x: pos.x, z: pos.z }, target: null, wait: Math.random() * 2, moving: false });
+      const body = this.playerBody(record);
+      st.moving = false;
+
+      // Too close to the player: wait for them to pass.
+      if (playerPos && Math.hypot(playerPos.x - pos.x, playerPos.z - pos.z) < 1.5) {
+        st.wait = Math.max(st.wait, 0.5);
+      }
+      if (st.wait > 0) {
+        st.wait -= dt;
+        return;
+      }
+      if (!st.target) {
+        const angle = Math.random() * Math.PI * 2;
+        const dist = 2 + Math.random() * WANDER_RADIUS;
+        st.target = { x: st.home.x + Math.cos(angle) * dist, z: st.home.z + Math.sin(angle) * dist };
+        this.clampToWorld(st.target, 1, { inside: true });
+      }
+      const dx = st.target.x - pos.x;
+      const dz = st.target.z - pos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 0.3) {
+        st.target = null;
+        st.wait = 1 + Math.random() * 4;
+        return;
+      }
+
+      // Turn towards the spot, then walk while facing it.
+      const want = (Math.atan2(dx, dz) * 180) / Math.PI;
+      const [rx, ry, rz] = record.rotation;
+      let diff = ((want - ry + 540) % 360) - 180;
+      const turn = pc.math.clamp(diff, -WANDER_TURN * dt, WANDER_TURN * dt);
+      if (turn) this.setEntityRotation(id, [rx, ry + turn, rz]);
+      if (Math.abs(diff) > 50) return; // turning on the spot first
+
+      const speed = pc.math.clamp(body.height * 0.8, 0.5, 2.2);
+      const step = Math.min(dist, speed * dt);
+      const fy = (record.rotation[1] * Math.PI) / 180;
+      const nx = pos.x + Math.sin(fy) * step;
+      const nz = pos.z + Math.cos(fy) * step;
+      let feet = pos.y - body.feetOffset;
+      this.stepHeight = Math.min(STEP_HEIGHT, body.height * STEP_SHARE);
+      const radius = Math.min(this.characterRadius, Math.max(0.15, body.height * 0.2));
+      if (this.isBlockedAt(nx, nz, feet, feet + body.height, id, radius)) {
+        st.target = null; // something in the way: go somewhere else
+        st.wait = 0.3 + Math.random();
+        return;
+      }
+      const ground = this.groundBelow(nx, nz, feet, id);
+      feet = ground > feet ? ground : Math.max(ground, feet - 6 * dt); // up steps, down gently
+      record.entity.setPosition(nx, feet + body.feetOffset, nz);
+      st.moving = true;
+    });
+  }
+
   getEntity(assetId) {
     return this.entities.get(assetId)?.entity;
   }
@@ -3307,6 +3553,7 @@ export class AppManager {
         scaleLevel: round4(record.scaleLevel),
         ...(record.vehicle ? { vehicle: record.vehicle } : {}),
         ...(record.part ? { part: { ...record.part } } : {}),
+        ...(record.wander ? { wander: true } : {}),
         ...(record.movement ? { movement: { topSpeed: round4(record.movement.topSpeed), pickup: round4(record.movement.pickup) } } : {}),
         interaction:
           interactable && interactable.action && record.type !== 'environment'
@@ -3343,7 +3590,9 @@ export class AppManager {
       environment: {
         sky: { ...savedSky },
         ground: { ...savedGround },
-        lighting: { ...this.environmentState.lighting }
+        lighting: { ...this.environmentState.lighting },
+        ambience: { ...this.environmentState.ambience },
+        weather: { ...this.environmentState.weather }
       },
       entities,
       player
@@ -3398,6 +3647,11 @@ export class AppManager {
     Array.from(this.entities.keys()).forEach((id) => this.removeEntity(id));
     this.setTerrainColor(DEFAULT_GROUND_COLOR);
     this.environmentState.lighting = { ...DEFAULT_LIGHTING };
+    this.environmentState.ambience = { ...DEFAULT_AMBIENCE };
+    this.applyAmbience();
+    this.environmentState.weather = { type: 'clear' };
+    this.weather?.setType('clear');
+    this.ambience?.setWeather('clear');
     this.setDynamicSky(); // also applies the lighting
     this.activeInteractableId = null;
     this.activePrompt = null;
@@ -3456,6 +3710,12 @@ export class AppManager {
 
     // Sun & moon
     this.environmentState.lighting = { ...scene.environment.lighting };
+    // Worlds saved before life and sound existed get them too.
+    this.environmentState.ambience = { ...DEFAULT_AMBIENCE, ...(scene.environment.ambience || {}) };
+    this.applyAmbience();
+    this.environmentState.weather = { type: scene.environment.weather?.type || 'clear' };
+    this.weather?.setType(this.environmentState.weather.type);
+    this.ambience?.setWeather(this.environmentState.weather.type);
     this.applyLighting();
 
     // Entities, loaded in parallel; one bad model doesn't stop the rest.
@@ -3465,6 +3725,7 @@ export class AppManager {
       }
       if (e.vehicle) this.setVehicle(e.id, e.vehicle);
       if (e.movement) this.setMovement(e.id, e.movement);
+      if (e.wander) this.setWander(e.id, true);
     };
     const results = await Promise.allSettled(
       scene.entities.filter((e) => !e.part).map(async (e) => {
@@ -3532,6 +3793,8 @@ export class AppManager {
   // ------------------------------------------------------------------
 
   destroy() {
+    this.ambience?.destroy();
+    this.ambience = null;
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.collisionWorker?.terminate();
