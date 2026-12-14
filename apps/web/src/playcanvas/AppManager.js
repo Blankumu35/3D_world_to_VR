@@ -2227,8 +2227,8 @@ export class AppManager {
   // A model with animation clips gets an anim component with one state per
   // clip. Clips are matched by name: "idle" (or Survey/Stand/Wait, else the
   // first clip) plays when standing still, "walk" and "run" while the object
-  // is the active player and moving. Tripo's retarget presets are named
-  // idle/walk/run; Mixamo exports and other rigs usually follow the same
+  // is the active player and moving. The free rigger (server/generate/
+  // autoRig.js) names its clips Idle/Walk/Run/Jump; Mixamo exports and other rigs usually follow the same
   // words.
   // ------------------------------------------------------------------
 
@@ -3094,8 +3094,7 @@ export class AppManager {
         if (!entity) {
           return reject(new Error('Failed to instantiate entity from 3D model'));
         }
-        // Rigged models (a Tripo rig with a Mixamo skeleton, or any animated
-        // .glb) carry animation clips; they start playing straight away.
+        // Rigged models (from "Make it move", or any animated .glb) carry animation clips; they start playing straight away.
         const animation = this.setupAnimations(entity, asset.resource.animations || []);
 
         const [x, y, z] = position;

@@ -22,7 +22,6 @@
 // API keys stay on this server; the browser never sees them.
 
 import express from 'express';
-import { createTripoProvider } from '../generate/providers/tripo.js';
 import { createTrellisProvider } from '../generate/providers/trellis.js';
 import { createPracticeProvider } from '../generate/providers/practice.js';
 import { checkPrompt } from '../generate/promptFilter.js';
@@ -105,7 +104,7 @@ async function findModelFile(ref) {
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
-const providers = [createTripoProvider(), createTrellisProvider(), createPracticeProvider()];
+const providers = [createTrellisProvider(), createPracticeProvider()];
 const providerById = new Map(providers.map((p) => [p.id, p]));
 
 const router = express.Router();

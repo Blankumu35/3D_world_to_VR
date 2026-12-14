@@ -1,5 +1,4 @@
-// Spending caps. Every generation costs money (Tripo credits) or GPU
-// quota (Hugging Face), so the server refuses new jobs past:
+// Spending caps. Every generation uses GPU quota (Hugging Face), so the server refuses new jobs past:
 //   - GENERATION_LIMIT_PER_SESSION per browser session (default 10)
 //   - GENERATION_DAILY_LIMIT across everyone, per calendar day (default 100)
 // Failed jobs are given back, so a provider outage doesn't use up a

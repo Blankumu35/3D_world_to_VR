@@ -19,7 +19,7 @@ const jobTimeoutMs = () => Number(process.env.GENERATION_TIMEOUT_MS) || 8 * 60 *
 const jobs = new Map();
 
 // Per-provider queues so we never exceed a provider's concurrency limit
-// (Tripo P series: 5; a ZeroGPU Space: effectively 1 per token).
+// (a ZeroGPU Space: effectively 1 per token).
 const running = new Map(); // providerId -> count
 const waiting = new Map(); // providerId -> [start functions]
 

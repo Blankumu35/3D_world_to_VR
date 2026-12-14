@@ -26,7 +26,7 @@ const EXAMPLES = ['a purple dragon', 'a treehouse', 'a red rocket'];
 /**
  * PromptPanel
  * "Make something new": the child types what they want (or picks a
- * picture), chooses a maker (Tripo or TRELLIS), and the new object
+ * picture), and TRELLIS makes it in 3D; the new object
  * appears in the world when it's ready. All the AI work happens on the
  * server (server/route/generate.js); this panel starts a job, shows its
  * progress and hands the finished model to App via onCreated.

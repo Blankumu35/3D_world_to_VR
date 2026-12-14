@@ -8,8 +8,7 @@
 //      picture of the object on a plain background. TRELLIS's best model
 //      takes pictures, not text, and the text-only TRELLIS Spaces are
 //      third-party copies (at least one uploads results to an unrelated
-//      server), so text goes through a picture first. Tripo does the
-//      same thing internally.
+//      server), so text goes through a picture first.
 //
 //   2. The official TRELLIS Space (trellis-community/TRELLIS) through the
 //      Gradio client. Its /generate_and_extract_glb endpoint accepts an

@@ -67,11 +67,10 @@ export function startGeneration(input) {
 }
 
 /**
- * "Make it move": rigs a generated model (Tripo, Mixamo skeleton) and adds
- * idle/walk/run. Returns { job } to poll with waitForJob; the finished job's
- * assetId is a new generated model.
+ * "Make it move" for a model (asset is its scene ref, { source, id }): the
+ * server gives it a skeleton and idle/walk/run/jump. Returns { job } to poll
+ * with waitForJob; the finished job's assetId is a new generated model.
  */
-/** "Make it move" for a model: asset is its scene ref ({ source, id }). */
 export function startRig(asset, name) {
   return request('/api/generate/rig', {
     method: 'POST',

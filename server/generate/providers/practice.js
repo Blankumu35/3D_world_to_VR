@@ -1,7 +1,7 @@
 // "Practice" maker: pretends to generate by returning one of the built-in
 // models after a short wait. Costs nothing and needs no internet, so the
 // prompt panel can be developed, demonstrated and rehearsed (e.g. in a
-// pilot session) without spending Tripo credits or Hugging Face quota.
+// pilot session) without spending Hugging Face quota.
 //
 // Only offered when GENERATION_PRACTICE=1 is set in .env.
 

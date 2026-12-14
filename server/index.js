@@ -19,7 +19,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-// API keys (TRIPO_API_KEY, HF_TOKEN, ...) live in a .env file in the repo
+// API keys (HF_TOKEN, ...) live in a .env file in the repo
 // root, which is never committed; see .env.example. (Imports are hoisted,
 // so this runs after them; the providers read process.env when a request
 // arrives, not at import time.) Needs Node 20.12 or newer.
