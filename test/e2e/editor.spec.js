@@ -1,0 +1,181 @@
+// The editor in a real browser: adding things, saving and loading, playing
+// as a character, driving, weather and the edge of the world.
+//
+// The tests click the editor like a person would where that's simple (the
+// asset library), and otherwise talk to the 3D engine through the
+// window.__engine hook (development builds only) to set things up and to
+// check what happened in the 3D world, which the page itself doesn't show.
+import { test, expect } from '@playwright/test';
+
+/** Opens the editor and collects any errors the page reports. */
+async function openEditor(page) {
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  page.on('console', (msg) => {
+    // The site has no favicon.ico yet; the browser asking for one isn't a fault in the editor.
+    if (msg.type() === 'error' && !msg.location().url.endsWith('/favicon.ico')) errors.push(msg.text());
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => window.__engine?.app);
+  return errors;
+}
+
+/** Clicks a card in the asset library and returns the new thing's id once it's loaded. */
+async function addFromLibrary(page, name) {
+  const before = await page.evaluate(() => window.__engine.listEntities());
+  await page.getByTitle(`Drag onto the scene, or click to add "${name}"`).click();
+  const handle = await page.waitForFunction(
+    ({ before, name }) => {
+      const engine = window.__engine;
+      return engine.listEntities().find((id) => !before.includes(id) && engine.entities.get(id)?.name === name) || null;
+    },
+    { before, name },
+  );
+  return handle.jsonValue();
+}
+
+/** Where a thing is, as [x, y, z]. */
+const positionOf = (page, id) =>
+  page.evaluate((id) => {
+    const p = window.__engine.entities.get(id).entity.getPosition();
+    return [p.x, p.y, p.z];
+  }, id);
+
+const distance = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2]);
+
+/** Lets the 3D world run for a while (it keeps animating by itself). */
+const wait = (page, ms) => page.waitForTimeout(ms);
+
+test('the editor opens without errors', async ({ page }) => {
+  const errors = await openEditor(page);
+  await wait(page, 2000);
+  await expect(page.locator('canvas').first()).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('a thing from the library can be added, moved and taken out', async ({ page }) => {
+  const errors = await openEditor(page);
+  const car = await addFromLibrary(page, 'Car');
+  expect(await page.evaluate((id) => window.__engine.entities.get(id).vehicle, car)).toBeTruthy();
+
+  await page.evaluate((id) => window.__engine.setEntityPosition(id, [4, 0, -3]), car);
+  const [x, , z] = await positionOf(page, car);
+  expect(x).toBeCloseTo(4, 0);
+  expect(z).toBeCloseTo(-3, 0);
+
+  await page.evaluate((id) => window.__engine.removeEntity(id), car);
+  expect(await page.evaluate(() => window.__engine.listEntities())).not.toContain(car);
+  expect(errors).toEqual([]);
+});
+
+test('a saved world loads back the same', async ({ page }) => {
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  const car = await addFromLibrary(page, 'Car');
+  await page.evaluate(({ man, car }) => {
+    const engine = window.__engine;
+    engine.setEntityPosition(man, [2, 0, 1]);
+    engine.setEntityPosition(car, [-5, 0, 4]);
+    engine.setWeather('snow');
+  }, { man, car });
+
+  // serializeScene checks the result against the scene schema itself and
+  // throws if it doesn't fit.
+  const scene = await page.evaluate(() => window.__engine.serializeScene({ title: 'Test world' }).scene);
+  expect(scene.entities).toHaveLength(2);
+  expect(scene.environment.weather.type).toBe('snow');
+
+  const loaded = await page.evaluate(async (scene) => {
+    const { resolveAssetUrl } = await import('/apps/web/src/services/publish.js');
+    const engine = window.__engine;
+    engine.clearScene();
+    engine.setWeather('clear');
+    const { warnings } = await engine.loadScene(scene, resolveAssetUrl);
+    return {
+      warnings,
+      weather: engine.getWeather(),
+      things: engine.listEntities().map((id) => {
+        const record = engine.entities.get(id);
+        const p = record.entity.getPosition();
+        return { name: record.name, vehicle: !!record.vehicle, x: p.x, z: p.z };
+      }),
+    };
+  }, scene);
+
+  expect(loaded.warnings).toEqual([]);
+  expect(loaded.weather).toBe('snow');
+  const byName = Object.fromEntries(loaded.things.map((t) => [t.name, t]));
+  expect(Object.keys(byName).sort()).toEqual(['Car', 'Man']);
+  expect(byName.Car.vehicle).toBe(true);
+  expect(byName.Car.x).toBeCloseTo(-5, 0);
+  expect(byName.Car.z).toBeCloseTo(4, 0);
+  expect(errors).toEqual([]);
+});
+
+test('playing as the Man, he walks forward', async ({ page }) => {
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  expect(await page.evaluate((id) => window.__engine.setActivePlayer(id), man)).toBe(true);
+
+  const start = await positionOf(page, man);
+  await page.evaluate(() => window.__engine.setMoveInput({ forward: true }));
+  await wait(page, 1500);
+  await page.evaluate(() => window.__engine.setMoveInput({ forward: false }));
+  const end = await positionOf(page, man);
+
+  expect(distance(start, end)).toBeGreaterThan(1);
+  expect(errors).toEqual([]);
+});
+
+test('the Man can get in the car, drive it and get out', async ({ page }) => {
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  const car = await addFromLibrary(page, 'Car');
+  await page.evaluate(({ man, car }) => {
+    const engine = window.__engine;
+    engine.setEntityPosition(car, [0, 0, 0]);
+    engine.setEntityPosition(man, [3, 0, 0]);
+    engine.setActivePlayer(man);
+  }, { man, car });
+
+  expect(await page.evaluate((id) => window.__engine.enterVehicle(id), car)).toBe(true);
+  expect(await page.evaluate(() => window.__engine.driving?.mode)).toBe('drive');
+  expect(await page.evaluate(() => window.__engine.activePlayerId)).toBe(car);
+
+  const start = await positionOf(page, car);
+  await page.evaluate(() => window.__engine.setMoveInput({ forward: true }));
+  await wait(page, 2000);
+  await page.evaluate(() => window.__engine.setMoveInput({ forward: false }));
+  await wait(page, 1500); // let it roll to a stop
+  expect(distance(start, await positionOf(page, car))).toBeGreaterThan(1);
+
+  expect(await page.evaluate(() => window.__engine.exitVehicle())).toBe(true);
+  expect(await page.evaluate(() => window.__engine.driving)).toBeNull();
+  expect(await page.evaluate(() => window.__engine.activePlayerId)).toBe(man);
+  expect(await page.evaluate((id) => window.__engine.entities.get(id).entity.enabled, man)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('every kind of weather can be switched on', async ({ page }) => {
+  const errors = await openEditor(page);
+  for (const type of ['cloudy', 'rain', 'storm', 'snow', 'fog', 'clear']) {
+    await page.evaluate((t) => window.__engine.setWeather(t), type);
+    await wait(page, 400);
+    expect(await page.evaluate(() => window.__engine.getWeather())).toBe(type);
+  }
+  expect(errors).toEqual([]);
+});
+
+test('walking past the edge of the world leads into the other dimension and back', async ({ page }) => {
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  await page.evaluate((id) => window.__engine.setActivePlayer(id), man);
+  expect(await page.evaluate(() => window.__engine.dimension)).toBe(0);
+
+  await page.evaluate((id) => window.__engine.setEntityPosition(id, [300, 0, 0]), man);
+  await page.waitForFunction(() => window.__engine.dimension > 0.9);
+
+  await page.evaluate((id) => window.__engine.setEntityPosition(id, [0, 0, 0]), man);
+  await page.waitForFunction(() => window.__engine.dimension === 0);
+  expect(errors).toEqual([]);
+});

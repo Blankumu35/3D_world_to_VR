@@ -27,6 +27,16 @@ In production, `npm run build` then `node server/index.js` serves both the API a
 
 **Testing VR:** building and editing work in any WebGL2 browser. Entering VR needs a WebXR browser on a headset (for example the Meta Quest browser) loading the site over HTTPS or `localhost`. WebXR will not start on plain HTTP.
 
+## Running the tests
+
+```bash
+npm test            # everything
+npm run test:unit   # scene format and the "Make it move" rigger (Node only, a few seconds)
+npm run test:e2e    # the editor in a headless browser (about a minute)
+```
+
+The first time, install the test browser with `npx playwright install chromium` (or point `CHROME_PATH` at an installed Chrome). The browser tests start the API server and the Vite dev server themselves if they aren't already running. None of the tests call Hugging Face, so they cost nothing and give the same result every run. The VR viewer and real-headset behaviour are not covered yet.
+
 ## Project structure
 
 ```

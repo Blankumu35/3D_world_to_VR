@@ -5,3 +5,6 @@ dist
 # Secrets and server data (published scenes, generated models)
 .env
 server/data/
+# Playwright output
+test/e2e-results/
+playwright-report/
