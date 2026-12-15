@@ -49,6 +49,11 @@ function hexToRgb(hex) {
 }
 const round4 = (n) => Math.round(n * 10000) / 10000;
 
+// The turn ring and size knob on a selected thing.
+const HANDLE_COLOR = new pc.Color(0.2, 0.6, 1);
+const HANDLE_ACTIVE_COLOR = new pc.Color(1, 0.8, 0.2);
+const HANDLE_SIZE_COLOR = new pc.Color(1, 0.55, 0.15);
+
 // How many changes undo can go back.
 const HISTORY_LIMIT = 50;
 // How often (seconds) the editor checks whether something has changed.
@@ -521,7 +526,10 @@ export class AppManager {
       this.birds?.update(dt);
       this.ambience?.update(dt, this.playerSounds());
       this.updateAtmosphere(dt);
+      this.followDrag();
+      this.placePreview();
       this.drawSelectionOutline();
+      this.updateHandles();
       this.drawPartPick();
       this.updateInteractionPrompt();
       this.checkHistory(dt);
@@ -1862,6 +1870,14 @@ export class AppManager {
       this.pointer.lastX = e.clientX;
       this.pointer.lastY = e.clientY;
 
+      // The selected thing's turn ring and size knob come first.
+      const handle = this.handleAt(x, y);
+      if (handle) {
+        this.startHandleDrag(handle, x, y);
+        this.canvas.setPointerCapture?.(e.pointerId);
+        return;
+      }
+
       // The viewer never selects: every drag just looks around. While
       // picking something in an environment, a click picks instead.
       const hitId = this.readOnly || this.partPick ? null : this.pickEntityAt(x, y);
@@ -1882,7 +1898,19 @@ export class AppManager {
     };
 
     this.onPointerMove = (e) => {
-      if (!this.pointer.down) return;
+      if (!this.pointer.down) {
+        // Show that the ring and knob can be grabbed.
+        const { x, y } = this.canvasCoords(e);
+        const handle = this.handleAt(x, y);
+        this.canvas.style.cursor = handle === 'resize' ? 'nwse-resize' : handle === 'turn' ? 'grab' : '';
+        return;
+      }
+      if (this.pointer.mode === 'turn' || this.pointer.mode === 'resize') {
+        const { x, y } = this.canvasCoords(e);
+        this.pointer.moved = true;
+        this.dragHandle(x, y, e.shiftKey);
+        return;
+      }
       const dx = e.clientX - this.pointer.lastX;
       const dy = e.clientY - this.pointer.lastY;
       if (Math.abs(dx) > 2 || Math.abs(dy) > 2) this.pointer.moved = true;
@@ -1908,16 +1936,28 @@ export class AppManager {
         const record = this.entities.get(this.selectedId);
         if (!record) return;
         const { x, y } = this.canvasCoords(e);
-        const currentY = record.entity.getPosition().y;
-        const ground = this.screenToPlane(x, y, currentY);
-        if (!ground) return;
-        const snapped = this.snapToGrid(ground.x, ground.z);
-        record.entity.setPosition(snapped.x, currentY, snapped.z);
+        if (record.type === 'environment') {
+          // A whole place slides along at its own height.
+          const currentY = record.entity.getPosition().y;
+          const ground = this.screenToPlane(x, y, currentY);
+          if (!ground) return;
+          const snapped = this.snapToGrid(ground.x, ground.z);
+          record.entity.setPosition(snapped.x, currentY, snapped.z);
+        } else {
+          // Anything else goes onto whatever is under the cursor: the
+          // ground, a floor or table in a place, or the top of another
+          // thing. Worked out once a frame (see followDrag): finding the
+          // surface in a big place takes a few milliseconds.
+          this.pointer.dragTo = { x, y };
+          return;
+        }
         this.emitTransform(this.selectedId);
       }
     };
 
     this.onPointerUp = (e) => {
+      this.followDrag(); // the last move before letting go
+      if (this.pointer.mode === 'turn' || this.pointer.mode === 'resize') this.handleDrag = null;
       if (this.pointer.mode === 'orbit' && !this.pointer.moved && !this.readOnly) {
         if (this.partPick) {
           const { x, y } = this.canvasCoords(e);
@@ -2074,6 +2114,354 @@ export class AppManager {
     const min = new pc.Vec3().copy(box.center).sub(box.halfExtents);
     const max = new pc.Vec3().copy(box.center).add(box.halfExtents);
     scene.immediate.drawWireAlignedBox(min, max, SELECTION_COLOR, true, scene.defaultDrawLayer, null);
+  }
+
+  // ------------------------------------------------------------------
+  // Placing things on surfaces
+  // ------------------------------------------------------------------
+
+  /**
+   * The spot under a screen point where a thing would stand: the first of
+   * the ground, a place's own surfaces (floors, tables, roofs) and the tops
+   * of other things that the cursor's ray meets, snapped to the grid.
+   * Pointing at a wall gives the floor in front of it. `excludeId` is the
+   * thing being moved, so it doesn't stand on itself; `objects: false`
+   * looks only at the ground and places (for a clicked card, so clicking
+   * twice doesn't stack things). Returns { x, y, z } (y is the surface's
+   * height there) or null.
+   */
+  surfaceAt(sx, sy, excludeId = null, { objects = true } = {}) {
+    const ray = this.buildRay(sx, sy);
+    let t = Infinity;
+    if (ray.direction.y < -1e-6) t = (FLOOR_Y - ray.origin.y) / ray.direction.y;
+    const hitPoint = new pc.Vec3();
+    this.entities.forEach((record, id) => {
+      if (id === excludeId || !record.entity.enabled || id === this.driving?.driverId) return;
+      if (record.type === 'environment') {
+        const hit = raycastEnvironment(record.entity, ray);
+        if (hit && hit.distance < t) t = hit.distance;
+      } else if (objects) {
+        const box = this.getWorldAabb(record.entity);
+        if (box && box.intersectsRay(ray, hitPoint)) t = Math.min(t, hitPoint.distance(ray.origin));
+      }
+    });
+    if (!Number.isFinite(t) || t <= 0) return null;
+    const p = ray.origin.clone().add(ray.direction.clone().mulScalar(t));
+    // A little back towards the camera: in front of a wall, still on a floor.
+    const back = p.clone().sub(ray.direction.clone().mulScalar(0.15));
+    const snapped = this.snapToGrid(back.x, back.z);
+    const below = Math.max(p.y, FLOOR_Y) + 0.05;
+    const y = objects ? this.surfaceBelow(snapped.x, snapped.z, below, excludeId) : this.placeSurfaceBelow(snapped.x, snapped.z, below);
+    return { x: snapped.x, y, z: snapped.z };
+  }
+
+  /** Like surfaceBelow, but only the ground and places' own surfaces. */
+  placeSurfaceBelow(x, z, maxY) {
+    let y = FLOOR_Y;
+    this.entities.forEach((record) => {
+      if (record.type !== 'environment') return;
+      const cols = this.getCollisionShape(record);
+      if (!cols) return;
+      const o = record.entity.getPosition();
+      forEachSpanInCircle(cols, x - o.x, z - o.z, 0.05, (lo, hi) => {
+        if (o.y + hi <= maxY && o.y + hi > y) y = o.y + hi;
+      });
+    });
+    return y;
+  }
+
+  /** Once a frame while dragging a thing: move it onto the surface under the cursor. */
+  followDrag() {
+    const to = this.pointer.dragTo;
+    if (!to) return;
+    this.pointer.dragTo = null;
+    if (this.pointer.mode !== 'drag' || !this.selectedId) return;
+    const spot = this.surfaceAt(to.x, to.y, this.selectedId);
+    if (spot) this.standAt(this.selectedId, spot);
+  }
+
+  /** Puts a thing at a spot from surfaceAt, its feet on that surface. */
+  standAt(assetId, spot) {
+    const record = this.entities.get(assetId);
+    if (!record) return false;
+    const p = record.entity.getPosition();
+    const box = this.getWorldAabb(record.entity);
+    const feet = box ? box.center.y - box.halfExtents.y - p.y : 0;
+    record.entity.setPosition(spot.x, spot.y - feet, spot.z);
+    this.emitTransform(assetId);
+    return true;
+  }
+
+  /** True if a thing's box runs into another thing's (resting on top of one doesn't count). */
+  overlapsAnything(assetId) {
+    const record = this.entities.get(assetId);
+    const box = record && this.getWorldAabb(record.entity);
+    if (!box) return false;
+    const gap = 0.02;
+    return this.getObstacleBoxes(assetId).some(
+      (o) =>
+        Math.abs(box.center.x - o.center.x) < box.halfExtents.x + o.halfExtents.x - gap &&
+        Math.abs(box.center.y - o.center.y) < box.halfExtents.y + o.halfExtents.y - gap &&
+        Math.abs(box.center.z - o.center.z) < box.halfExtents.z + o.halfExtents.z - gap
+    );
+  }
+
+  /**
+   * While a library card is dragged over the view: a see-through copy of
+   * the model where it would land. `source` is the model's URL; null (or a
+   * place, which always goes in the middle) shows nothing.
+   */
+  showDropPreview(source, sx, sy) {
+    if (!this.app || !source) return this.hideDropPreview();
+    const preview = this.dropPreview || (this.dropPreview = { source: null, entity: null, cache: new Map() });
+    if (preview.source !== source) {
+      preview.entity?.destroy();
+      preview.entity = null;
+      preview.source = source;
+      this.loadPreviewModel(source).then((entity) => {
+        if (!entity) return;
+        if (this.dropPreview?.source !== source || this.dropPreview.entity) return entity.destroy();
+        this.dropPreview.entity = entity;
+        this.app.root.addChild(entity);
+        this.dropPreview.moved = true;
+      });
+    }
+    preview.at = { sx, sy };
+    preview.moved = true; // placed on the next frame (see placePreview)
+  }
+
+  placePreview() {
+    const preview = this.dropPreview;
+    const entity = preview?.entity;
+    if (!entity || !preview.at || !preview.moved) return;
+    preview.moved = false;
+    const spot = this.surfaceAt(preview.at.sx, preview.at.sy);
+    entity.enabled = !!spot;
+    if (!spot) return;
+    entity.setPosition(spot.x, spot.y - preview.feet, spot.z);
+  }
+
+  hideDropPreview() {
+    if (!this.dropPreview) return;
+    this.dropPreview.entity?.destroy();
+    this.dropPreview.entity = null;
+    this.dropPreview.source = null;
+    this.dropPreview.at = null;
+  }
+
+  /** A see-through copy of a model, sized as a new thing would be (see normaliseAndGround). */
+  loadPreviewModel(source) {
+    const cache = this.dropPreview.cache;
+    const ready = cache.get(source) ||
+      new Promise((resolve) => {
+        this.app.assets.loadFromUrl(source, 'container', (err, asset) => resolve(err ? null : asset));
+      });
+    cache.set(source, ready);
+    return ready.then((asset) => {
+      if (!asset?.resource || !this.app) return null;
+      const entity = asset.resource.instantiateRenderEntity();
+      const ghost = new pc.StandardMaterial();
+      ghost.diffuse = new pc.Color(0.55, 0.75, 1);
+      ghost.emissive = new pc.Color(0.15, 0.3, 0.55);
+      ghost.opacity = 0.45;
+      ghost.blendType = pc.BLEND_NORMAL;
+      ghost.depthWrite = false;
+      ghost.update();
+      entity.findComponents('render').forEach((r) => {
+        r.castShadows = false;
+        r.meshInstances.forEach((mi) => (mi.material = ghost));
+      });
+      // Same size a new thing gets.
+      const box = this.boxOf(entity);
+      if (box) {
+        const largest = Math.max(box.halfExtents.x, box.halfExtents.y, box.halfExtents.z) * 2;
+        if (largest > 1e-6) {
+          const k = 1.5 / largest;
+          const s = entity.getLocalScale();
+          entity.setLocalScale(s.x * k, s.y * k, s.z * k);
+        }
+      }
+      const sized = this.boxOf(entity);
+      this.dropPreview.feet = sized ? sized.center.y - sized.halfExtents.y - entity.getPosition().y : 0;
+      return entity;
+    });
+  }
+
+  /** World box around every mesh of an entity that isn't one of ours. */
+  boxOf(entity) {
+    let box = null;
+    entity.findComponents('render').forEach((r) =>
+      r.meshInstances.forEach((mi) => {
+        if (!box) {
+          box = new pc.BoundingBox(); // copy() doesn't return the box
+          box.copy(mi.aabb);
+        } else {
+          box.add(mi.aabb);
+        }
+      })
+    );
+    return box;
+  }
+
+  // ------------------------------------------------------------------
+  // Handles: a ring at the selected thing's feet to turn it, and a knob
+  // at its top corner to make it bigger or smaller. Drawn over everything,
+  // and the same size on screen however far away the thing is. Turning
+  // snaps to 15 degrees (hold Shift for any angle); size goes in the same
+  // steps as the panel's slider.
+  // ------------------------------------------------------------------
+
+  /** Where the handles are for the selected thing, or null when there are none. */
+  handleLayout() {
+    if (!this.selectedId || this.readOnly || this.inVR || this.activePlayerId || this.partPick) return null;
+    const record = this.entities.get(this.selectedId);
+    if (!record || record.type === 'environment' || !record.entity.enabled) return null;
+    const box = this.getWorldAabb(record.entity);
+    if (!box) return null;
+    const c = box.center;
+    const base = c.y - box.halfExtents.y + 0.03;
+    const radius = Math.max(box.halfExtents.x, box.halfExtents.z) * 1.2 + 0.25;
+    const yaw = (record.rotation[1] * Math.PI) / 180;
+    const turnKnob = new pc.Vec3(c.x + Math.sin(yaw) * radius, base, c.z + Math.cos(yaw) * radius);
+    const right = this.camera.right;
+    const reach = Math.max(box.halfExtents.x, box.halfExtents.z);
+    const sizeKnob = new pc.Vec3(c.x + right.x * reach, c.y + box.halfExtents.y, c.z + right.z * reach);
+    return { record, box, center: c, base, radius, turnKnob, sizeKnob };
+  }
+
+  updateHandles() {
+    const layout = this.handleLayout();
+    if (!this.handleEntities) {
+      if (!layout) return;
+      this.handleEntities = this.createHandleEntities();
+    }
+    const { root, turnKnob, sizeKnob } = this.handleEntities;
+    root.enabled = !!layout;
+    if (!layout) return;
+
+    // The ring: a few circles close together, so it reads as a band.
+    const positions = [];
+    const segments = 72;
+    for (const r of [layout.radius - 0.02, layout.radius, layout.radius + 0.02]) {
+      for (let i = 0; i < segments; i++) {
+        const a0 = (i / segments) * Math.PI * 2;
+        const a1 = ((i + 1) / segments) * Math.PI * 2;
+        positions.push(
+          new pc.Vec3(layout.center.x + Math.sin(a0) * r, layout.base, layout.center.z + Math.cos(a0) * r),
+          new pc.Vec3(layout.center.x + Math.sin(a1) * r, layout.base, layout.center.z + Math.cos(a1) * r)
+        );
+      }
+    }
+    const active = this.handleDrag?.kind;
+    this.app.drawLines(positions, active === 'turn' ? HANDLE_ACTIVE_COLOR : HANDLE_COLOR, false);
+
+    const cam = this.camera.getPosition();
+    const knobSize = (p) => Math.max(0.06, p.distance(cam) * 0.022);
+    turnKnob.setPosition(layout.turnKnob);
+    const t = knobSize(layout.turnKnob);
+    turnKnob.setLocalScale(t, t, t);
+    sizeKnob.setPosition(layout.sizeKnob);
+    const k = knobSize(layout.sizeKnob) * 0.9;
+    sizeKnob.setLocalScale(k, k, k);
+    sizeKnob.setEulerAngles(0, layout.record.rotation[1] + 45, 0);
+  }
+
+  createHandleEntities() {
+    const material = (color) => {
+      const m = new pc.StandardMaterial();
+      m.diffuse = new pc.Color(0, 0, 0);
+      m.emissive = color;
+      m.useLighting = false;
+      m.depthTest = false;
+      m.depthWrite = false;
+      // Drawn with the see-through things, after everything solid, so
+      // nothing drawn later covers them.
+      m.blendType = pc.BLEND_NORMAL;
+      m.opacity = 1;
+      m.update();
+      return m;
+    };
+    const root = new pc.Entity('Handles');
+    const turnKnob = new pc.Entity('TurnKnob');
+    turnKnob.addComponent('render', { type: 'sphere', castShadows: false, receiveShadows: false });
+    turnKnob.render.meshInstances[0].material = material(HANDLE_COLOR);
+    const sizeKnob = new pc.Entity('SizeKnob');
+    sizeKnob.addComponent('render', { type: 'box', castShadows: false, receiveShadows: false });
+    sizeKnob.render.meshInstances[0].material = material(HANDLE_SIZE_COLOR);
+    root.addChild(turnKnob);
+    root.addChild(sizeKnob);
+    this.app.root.addChild(root);
+    return { root, turnKnob, sizeKnob };
+  }
+
+  /** 'turn' or 'resize' if a handle is under the screen point, else null. */
+  handleAt(sx, sy) {
+    const layout = this.handleLayout();
+    if (!layout) return null;
+    const cam = this.camera.camera;
+    const near = (p, px) => {
+      const s = cam.worldToScreen(p);
+      return s.z > 0 && Math.hypot(s.x - sx, s.y - sy) <= px;
+    };
+    if (near(layout.sizeKnob, 16)) return 'resize';
+    if (near(layout.turnKnob, 16)) return 'turn';
+    // Anywhere on the ring turns it too.
+    const g = this.screenToPlane(sx, sy, layout.base);
+    if (g) {
+      const d = Math.hypot(g.x - layout.center.x, g.z - layout.center.z);
+      if (Math.abs(d - layout.radius) <= Math.max(0.12, layout.radius * 0.08)) return 'turn';
+    }
+    return null;
+  }
+
+  startHandleDrag(kind, sx, sy) {
+    const layout = this.handleLayout();
+    if (!layout) return;
+    const record = layout.record;
+    const screenCenter = this.camera.camera.worldToScreen(layout.center);
+    this.pointer.mode = kind;
+    this.pointer.moved = false;
+    this.handleDrag = {
+      kind,
+      id: this.selectedId,
+      center: layout.center.clone(),
+      base: layout.base,
+      startAngle: this.angleAround(layout, sx, sy),
+      startYaw: record.rotation[1],
+      startLevel: record.scaleLevel,
+      screenCenter,
+      startDistance: Math.max(8, Math.hypot(sx - screenCenter.x, sy - screenCenter.y)),
+      feet: layout.box.center.y - layout.box.halfExtents.y
+    };
+  }
+
+  angleAround(layout, sx, sy) {
+    const g = this.screenToPlane(sx, sy, layout.base);
+    return g ? Math.atan2(g.x - layout.center.x, g.z - layout.center.z) : null;
+  }
+
+  dragHandle(sx, sy, free) {
+    const d = this.handleDrag;
+    const record = d && this.entities.get(d.id);
+    if (!record) return;
+    if (d.kind === 'turn') {
+      const a = this.angleAround({ center: d.center, base: d.base }, sx, sy);
+      if (a == null || d.startAngle == null) return;
+      let yaw = d.startYaw + ((a - d.startAngle) * 180) / Math.PI;
+      if (!free) yaw = Math.round(yaw / 15) * 15;
+      this.setEntityRotation(d.id, [record.rotation[0], yaw, record.rotation[2]]);
+    } else {
+      const dist = Math.max(4, Math.hypot(sx - d.screenCenter.x, sy - d.screenCenter.y));
+      const level = Math.round(d.startLevel + factorToLevel(dist / d.startDistance));
+      this.setEntityScaleLevel(d.id, level);
+      // Grows from its feet, so it stays standing where it was.
+      const box = this.getWorldAabb(record.entity);
+      if (box) {
+        const p = record.entity.getPosition();
+        record.entity.setPosition(p.x, p.y + d.feet - (box.center.y - box.halfExtents.y), p.z);
+        this.emitTransform(d.id);
+      }
+    }
   }
 
   // ------------------------------------------------------------------
@@ -3081,7 +3469,10 @@ export class AppManager {
       assetRef = null,
       // true when restoring a saved scene: use the saved position as-is,
       // with no grid snapping, re-scaling, dropping or overlap nudging.
-      exact = false
+      exact = false,
+      // A spot from surfaceAt ({ x, y, z }): stand it there, on whatever
+      // surface that is, instead of on the floor under the camera.
+      dropAt = null
     } = options;
     // Undo history waits while models are loading, and a moment after, so
     // whatever the caller does next (turn it into a vehicle, ...) counts
@@ -3165,13 +3556,18 @@ export class AppManager {
           // Start building its solid floors and walls now, in the background.
           this.getCollisionShape(this.entities.get(assetId));
         } else {
-          // Inside an environment, stand it on the floor under it (the
-          // highest surface below the camera, so not on a roof when you're
-          // indoors) instead of the flat ground underneath everything.
-          this.placeOnSurface(assetId);
+          if (dropAt) {
+            this.standAt(assetId, dropAt);
+          } else {
+            // Inside an environment, stand it on the floor under it (the
+            // highest surface below the camera, so not on a roof when you're
+            // indoors) instead of the flat ground underneath everything.
+            this.placeOnSurface(assetId);
+          }
           // Only for placed objects — an environment is meant to surround
           // everything else, so "overlapping" is the normal case for it.
-          this.resolveObjectOverlap(assetId);
+          // Something stood on top of another thing isn't overlapping it.
+          if (this.overlapsAnything(assetId)) this.resolveObjectOverlap(assetId);
         }
         this.emitEntitiesChange();
         if (autoSelect) this.selectEntity(assetId);

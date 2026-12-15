@@ -39,7 +39,6 @@ export function TransformPanel({
   onDelete,
   onDuplicate,
   onSaveToLibrary,
-  onMakeItMove,
   onSetVehicle,
   onFlipPart,
   onSetWander,
@@ -51,8 +50,8 @@ export function TransformPanel({
         <span style={sectionLabelStyle}>Nothing selected</span>
         <p style={{ ...hintStyle, marginTop: 0 }}>Click an object to move, turn or resize it.</p>
         <ul style={tipListStyle}>
-          <li><strong>Drag</strong> an object to move it</li>
-          <li><strong>Right-drag</strong> an object to turn it</li>
+          <li><strong>Drag</strong> an object to move it, even onto a table or another object</li>
+          <li>Drag the <strong>blue ring</strong> round a selected object to turn it, or the <strong>orange block</strong> to resize it</li>
           <li><strong>Drag</strong> empty space to look around</li>
           <li><strong>Scroll</strong> to zoom (Shift for faster)</li>
         </ul>
@@ -166,30 +165,14 @@ export function TransformPanel({
         </div>
       </div>
 
-      {selection.type !== 'environment' && !selection.isPart && (selection.animated || onMakeItMove) && (
+      {selection.type !== 'environment' && !selection.isPart && selection.animated && onSetWander && (
         <div style={sectionStyle}>
-          <span style={sectionLabelStyle}>Moving</span>
-          {selection.animated ? (
-            <>
-              <p style={{ ...hintStyle, marginTop: 0 }}>
-                🏃 This one moves. Pick it in the 🎮 Player tab and walk around to see it walk.
-              </p>
-              {onSetWander && (
-                <label style={{ display: 'flex', gap: '8px', alignItems: 'center', fontSize: '13px', marginTop: '8px', cursor: 'pointer' }}>
-                  <input type="checkbox" checked={!!selection.wander} onChange={(e) => onSetWander(e.target.checked)} />
-                  🚶 Walks about by itself
-                </label>
-              )}
-              {selection.wander && (
-                <p style={hintStyle}>It stands still while it's picked here, so you can move it. Click ← All things to let it go.</p>
-              )}
-            </>
-          ) : RIGGABLE_SOURCES.has(selection.source) ? (
-            <MakeItMoveButton key={selection.id} onMakeItMove={onMakeItMove} />
-          ) : (
-            <p style={{ ...hintStyle, marginTop: 0 }}>
-              To make this one move, first keep it with <strong>⭐ Save to My things</strong> below.
-            </p>
+          <label style={{ display: 'flex', gap: '8px', alignItems: 'center', fontSize: '13px', cursor: 'pointer' }}>
+            <input type="checkbox" checked={!!selection.wander} onChange={(e) => onSetWander(e.target.checked)} />
+            🚶 Walks about by itself
+          </label>
+          {selection.wander && (
+            <p style={hintStyle}>It stands still while it's picked here, so you can move it. Click ← All things to let it go.</p>
           )}
         </div>
       )}
@@ -245,38 +228,6 @@ export function TransformPanel({
         </button>
       </div>
     </div>
-  );
-}
-
-/**
- * "Make it move": asks the server to rig this AI-made model and shows each
- * stage ("Adding bones", "Teaching it to move") while it works. When it's
- * done, App swaps in the moving version, which reselects it, so this button
- * disappears and the "This one moves" note shows instead.
- */
-function MakeItMoveButton({ onMakeItMove }) {
-  const [state, setState] = useState({ status: 'idle', message: '' }); // idle | working | error
-
-  const handleClick = async () => {
-    setState({ status: 'working', message: 'Starting…' });
-    try {
-      await onMakeItMove((job) => {
-        if (job?.stage) setState({ status: 'working', message: `${job.stage}… ${job.progress ?? 0}%` });
-      });
-    } catch (err) {
-      setState({ status: 'error', message: err.message || 'It could not learn to move.' });
-    }
-  };
-
-  return (
-    <>
-      <button style={moveButtonStyle} onClick={handleClick} disabled={state.status === 'working'}>
-        {state.status === 'working' ? '⏳ Working on it' : '🦴 Make it move'}
-      </button>
-      <p style={{ ...hintStyle, color: state.status === 'error' ? '#B91C1C' : MUTED }}>
-        {state.message || 'Gives characters (two legs) and animals (four legs) bones, so they can stand, walk, run and jump. Free, and takes a few seconds.'}
-      </p>
-    </>
   );
 }
 
@@ -465,15 +416,6 @@ const saveButtonStyle = {
   color: '#92400E'
 };
 
-const moveButtonStyle = {
-  ...chipStyle,
-  width: '100%',
-  minHeight: '40px',
-  border: '1px solid #A7F3D0',
-  background: '#ECFDF5',
-  color: '#065F46'
-};
-
 const VEHICLE_CHOICES = [
   { id: null, label: 'No', hint: 'Just a thing in the world.' },
   { id: 'drive', label: '🚗 Drive', hint: 'Characters walk up to it, press E to get in, and drive it like a car.' },
@@ -554,6 +496,5 @@ function metres(m) {
 }
 
 // Models the server holds a copy of, so it can send them off to be rigged.
-const RIGGABLE_SOURCES = new Set(['generated', 'builtin', 'upload']);
 
 const duplicateButtonStyle = { ...chipStyle, width: '100%', minHeight: '40px' };

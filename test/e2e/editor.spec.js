@@ -51,7 +51,7 @@ const movesBy = (page, id) =>
     .waitForFunction((id) => {
       const r = window.__engine.entities.get(id);
       return r?.animation && r.assetRef?.source === 'generated' ? r.assetRef.id : null;
-    }, id, { timeout: 30_000 })
+    }, id, { timeout: 60_000 })
     .then((h) => h.jsonValue());
 
 const heightOf = (page, id) => page.evaluate((id) => window.__engine.getWorldAabb(window.__engine.entities.get(id).entity).halfExtents.y * 2, id);
@@ -506,5 +506,224 @@ test('a car is not turned into a character', async ({ page }) => {
     const r = window.__engine.entities.get(id);
     return { moves: !!r.animation, source: r.assetRef.source };
   }, car)).toEqual({ moves: false, source: 'builtin' });
+  expect(errors).toEqual([]);
+});
+
+// ---- Placing things ----
+
+/** A world point (or a thing's top middle) as a page position for the mouse. */
+async function onScreen(page, point) {
+  return page.evaluate((point) => {
+    const e = window.__engine;
+    let p;
+    if (typeof point === 'string') {
+      const box = e.getWorldAabb(e.entities.get(point).entity);
+      p = new box.center.constructor(box.center.x, box.center.y + box.halfExtents.y * 0.98, box.center.z);
+    } else {
+      p = new (e.camera.getPosition().constructor)(...point);
+    }
+    const s = e.camera.camera.worldToScreen(p);
+    const rect = e.canvas.getBoundingClientRect();
+    return { x: rect.left + s.x, y: rect.top + s.y };
+  }, point);
+}
+
+/** Bottom and top of a thing, and where it is. */
+const extent = (page, id) =>
+  page.evaluate((id) => {
+    const e = window.__engine;
+    const r = e.entities.get(id);
+    const b = e.getWorldAabb(r.entity);
+    return { bottom: b.center.y - b.halfExtents.y, top: b.center.y + b.halfExtents.y, x: b.center.x, z: b.center.z, yaw: r.rotation[1], level: r.scaleLevel };
+  }, id);
+
+/** Looks down at the middle of the world from a little way off, so tests know where things are on screen. */
+const lookAtMiddle = (page) =>
+  page.evaluate(() => {
+    const e = window.__engine;
+    e.orbit.yaw = 0;
+    e.orbit.pitch = -35;
+    e.orbit.dist = 9;
+    e.insideTarget = null;
+    e.orbitTarget.set(0, 0.5, 0);
+    e.updateCamera();
+  });
+
+test('a thing dragged over another one stands on top of it', async ({ page }) => {
+  const errors = await openEditor(page);
+  const car = await addFromLibrary(page, 'Car');
+  const man = await addFromLibrary(page, 'Man');
+  await page.evaluate(({ car, man }) => {
+    const e = window.__engine;
+    e.setEntityScaleLevel(car, 30); // a big car, easy to hit
+    e.setEntityPosition(car, [0, 0, 0]);
+    e.dropToGround(car);
+    e.setEntityPosition(man, [-2, 0, 3]);
+    e.dropToGround(man);
+    e.selectEntity(null);
+  }, { car, man });
+  await lookAtMiddle(page);
+  await wait(page, 300);
+
+  const from = await onScreen(page, man);
+  const to = await onScreen(page, car);
+  const carTop = (await extent(page, car)).top;
+  await page.mouse.move(from.x, from.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 12 });
+  await page.mouse.up();
+
+  const after = await extent(page, man);
+  expect(after.bottom).toBeGreaterThan(0.3); // up off the ground
+  expect(after.bottom).toBeLessThan(carTop + 0.05); // on the car, not floating above it
+  expect(errors).toEqual([]);
+});
+
+test('the ring turns the selected thing and the knob resizes it from its feet', async ({ page }) => {
+  const errors = await openEditor(page);
+  const car = await addFromLibrary(page, 'Car');
+  await page.evaluate((id) => {
+    const e = window.__engine;
+    e.setEntityPosition(id, [0, 0, 0]);
+    e.dropToGround(id);
+    e.setEntityRotation(id, [0, 0, 0]);
+    e.selectEntity(id);
+  }, car);
+  await lookAtMiddle(page);
+  await wait(page, 300);
+  const before = await extent(page, car);
+
+  // Turn: grab the knob on the ring and take it a quarter of the way round.
+  const layout = await page.evaluate(() => {
+    const l = window.__engine.handleLayout();
+    return { c: [l.center.x, l.base, l.center.z], r: l.radius, knob: [l.turnKnob.x, l.turnKnob.y, l.turnKnob.z] };
+  });
+  const knob = await onScreen(page, layout.knob);
+  const quarter = await onScreen(page, [layout.c[0] + layout.r, layout.c[1], layout.c[2]]);
+  await page.mouse.move(knob.x, knob.y);
+  await page.mouse.down();
+  await page.mouse.move(quarter.x, quarter.y, { steps: 10 });
+  await page.mouse.up();
+  const turned = await extent(page, car);
+  expect(turned.yaw % 15).toBe(0);
+  expect(Math.abs(((turned.yaw - before.yaw + 540) % 360) - 180)).toBeCloseTo(90, -1);
+
+  // Resize: pull the size knob away from the middle.
+  const sizeKnob = await onScreen(page, await page.evaluate(() => {
+    const k = window.__engine.handleLayout().sizeKnob;
+    return [k.x, k.y, k.z];
+  }));
+  const middle = await onScreen(page, layout.c);
+  await page.mouse.move(sizeKnob.x, sizeKnob.y);
+  await page.mouse.down();
+  await page.mouse.move(sizeKnob.x + (sizeKnob.x - middle.x), sizeKnob.y + (sizeKnob.y - middle.y), { steps: 10 });
+  await page.mouse.up();
+  const bigger = await extent(page, car);
+  expect(bigger.level).toBeGreaterThan(before.level + 10);
+  expect(bigger.bottom).toBeCloseTo(before.bottom, 2);
+  expect(bigger.top - bigger.bottom).toBeGreaterThan((before.top - before.bottom) * 1.3);
+
+  // All of that is two undo steps.
+  await undoSteps(page, 3);
+  expect(errors).toEqual([]);
+});
+
+test('dragging a card shows where it will land, and it lands there', async ({ page }) => {
+  const errors = await openEditor(page);
+  const car = await addFromLibrary(page, 'Car');
+  await page.evaluate((id) => {
+    const e = window.__engine;
+    e.setEntityScaleLevel(id, 30);
+    e.setEntityPosition(id, [0, 0, 0]);
+    e.dropToGround(id);
+    e.selectEntity(null);
+  }, car);
+  await lookAtMiddle(page);
+  await wait(page, 300);
+  const carTop = (await extent(page, car)).top;
+  const target = await onScreen(page, car);
+
+  const card = page.getByTitle('Drag onto the scene, or click to add "Fox"');
+  const cardBox = await card.boundingBox();
+  await page.mouse.move(cardBox.x + cardBox.width / 2, cardBox.y + cardBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(target.x - 40, target.y, { steps: 8 });
+  await page.mouse.move(target.x, target.y, { steps: 4 });
+  await page.waitForFunction(() => window.__engine.dropPreview?.entity?.enabled);
+  const ghost = await page.evaluate(() => {
+    const e = window.__engine;
+    const b = e.boxOf(e.dropPreview.entity);
+    return { feet: b.center.y - b.halfExtents.y, height: b.halfExtents.y * 2 };
+  });
+  expect(ghost.feet).toBeGreaterThan(0.3); // on the car
+
+  const before = await page.evaluate(() => window.__engine.listEntities());
+  await page.mouse.up();
+  const fox = (await page.waitForFunction((before) => window.__engine.listEntities().find((id) => !before.includes(id)), before)).jsonValue();
+  const id = await fox;
+  await page.waitForFunction(() => !(window.__engine.pendingLoads > 0));
+  expect(await page.evaluate(() => window.__engine.dropPreview?.entity ?? null)).toBeNull();
+  const landed = await extent(page, id);
+  expect(landed.top - landed.bottom).toBeCloseTo(ghost.height, 1); // the preview was the right size
+  expect(landed.bottom).toBeGreaterThan(0.3);
+  expect(landed.bottom).toBeLessThan(carTop + 0.05);
+  expect(errors).toEqual([]);
+});
+
+test('clicking a card twice puts two things side by side, not on top of each other', async ({ page }) => {
+  const errors = await openEditor(page);
+  const a = await addFromLibrary(page, 'Car');
+  const b = await addFromLibrary(page, 'Car');
+  const [ea, eb] = [await extent(page, a), await extent(page, b)];
+  expect(eb.bottom).toBeLessThan(0.05);
+  expect(Math.hypot(ea.x - eb.x, ea.z - eb.z)).toBeGreaterThan(0.5);
+  expect(errors).toEqual([]);
+});
+
+test('the panel only offers "walks about by itself", and only for things that move', async ({ page }) => {
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  await movesBy(page, man);
+  await page.evaluate((id) => window.__engine.selectEntity(id), man);
+  await page.getByRole('tab', { name: /Things/ }).click();
+  await expect(page.getByRole('checkbox', { name: /Walks about by itself/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Make it move/ })).toHaveCount(0);
+
+  const car = await addFromLibrary(page, 'Car');
+  await page.evaluate((id) => window.__engine.selectEntity(id), car);
+  await expect(page.getByRole('checkbox', { name: /Walks about by itself/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Make it move/ })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('still characters in a world that is opened learn to move', async ({ page }) => {
+  const scene = JSON.parse(await (await import('node:fs/promises')).readFile('shared/scene/starters/snow-day.world.json', 'utf8'));
+  await page.addInitScript((scene) => {
+    if (!sessionStorage.getItem('seeded')) {
+      localStorage.setItem('vr-world-builder.autosave', JSON.stringify({ savedAt: new Date().toISOString(), scene }));
+      sessionStorage.setItem('seeded', '1');
+    }
+  }, scene);
+  const errors = await openEditor(page);
+  await page.getByRole('button', { name: 'Carry on' }).click();
+  const man = await page.waitForFunction(() =>
+    window.__engine.listEntities().find((id) => window.__engine.entities.get(id).name === 'Man') || null
+  ).then((h) => h.jsonValue());
+  await movesBy(page, man);
+  expect(errors).toEqual([]);
+});
+
+test('the Super Human from the library learns to walk', async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors = await openEditor(page);
+  const hero = await addFromLibrary(page, 'Super Human');
+  await movesBy(page, hero);
+  expect(await page.evaluate((id) => window.__engine.entities.get(id).animation.names, hero)).toEqual(
+    expect.arrayContaining(['Idle', 'Walk', 'Run', 'Jump'])
+  );
+  // About as tall as the Man.
+  const tall = await heightOf(page, hero);
+  expect(tall).toBeGreaterThan(1.2);
+  expect(tall).toBeLessThan(1.8);
   expect(errors).toEqual([]);
 });

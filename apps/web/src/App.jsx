@@ -270,19 +270,22 @@ export function App() {
   // raycasting from the camera through that point onto the y=0 ground plane
   // (AppManager.screenToPlane). Environments always go at the origin — they
   // aren't meant to be dropped at an arbitrary spot the way a small object is.
+  // Where a new thing goes: on the surface under the cursor when it's
+  // dropped (a table, a floor in a place, the top of another thing), or on
+  // the floor in the middle of the view when its card is clicked. Places
+  // always go in the middle of the world. Returns { position, dropAt }.
   const resolveDropPosition = (engine, screenPos, isEnvironment) => {
-    if (isEnvironment) return [0, 0, 0];
+    if (isEnvironment) return { position: [0, 0, 0], dropAt: null };
+    const canvas = engine.canvas;
+    const spot = screenPos
+      ? engine.surfaceAt(screenPos.x, screenPos.y)
+      : engine.surfaceAt(canvas.clientWidth / 2, canvas.clientHeight * 0.6, null, { objects: false });
+    if (spot) return { position: [spot.x, spot.y, spot.z], dropAt: spot };
 
-    if (screenPos) {
-      const ground = engine.screenToPlane(screenPos.x, screenPos.y, 0);
-      if (ground) return [ground.x, ground.y, ground.z];
-    }
-
-    // Click-to-add (no screen point) or a ray that missed the ground plane:
-    // small random spread so repeated clicks don't stack objects exactly on
-    // top of each other.
+    // Looking at the sky: small random spread so repeated clicks don't
+    // stack objects exactly on top of each other.
     const spread = 4;
-    return [(Math.random() - 0.5) * spread, 0, (Math.random() - 0.5) * spread];
+    return { position: [(Math.random() - 0.5) * spread, 0, (Math.random() - 0.5) * spread], dropAt: null };
   };
 
   // Shared by: library-card click, library-card drag-drop onto the canvas,
@@ -295,7 +298,7 @@ export function App() {
     try {
       const isEnvironment = type === 'environment';
       const assetId = `${isEnvironment ? 'env' : 'obj'}_${Date.now()}`;
-      const position = resolveDropPosition(engineRef.current, screenPos, isEnvironment);
+      const { position, dropAt } = resolveDropPosition(engineRef.current, screenPos, isEnvironment);
 
       // Environments skip the "shrink to ~1.5 units" normalisation a small
       // placed object gets (targetSize: 0 keeps the model's authored scale)
@@ -307,7 +310,7 @@ export function App() {
       const assetRef = givenRef ?? (id ? { source: 'builtin', id } : null);
       const loadOptions = isEnvironment
         ? { targetSize: 0, autoSelect: false, name, type: 'environment', assetRef }
-        : { name, type: 'object', assetRef };
+        : { name, type: 'object', assetRef, dropAt };
 
       await engineRef.current.loadGlbAsset(assetId, source, position, loadOptions);
 
@@ -391,8 +394,8 @@ export function App() {
   // Making characters move: the server gives a still model a skeleton and
   // moves (server/generate/autoRig.js), and the moving version takes its
   // place in the world (AppManager.swapModel): same name, place, size and
-  // turn, still the player if it was. Characters added to the world get this
-  // by themselves (autoRigNew); "Make it move" (TransformPanel) asks for it.
+  // turn, still the player if it was. It happens by itself (autoRigNew) for
+  // characters added to the world and for still ones in a world that's opened.
   // The server rigs each model once and remembers models it can't rig.
   // onProgress(job) gets each poll. Throws with a child-readable message.
   const rigInPlace = async (entityId, onProgress) => {
@@ -413,11 +416,6 @@ export function App() {
     if (!now || now.assetId !== before.assetId || now.animated) return null;
     const swapped = await engine.swapModel(entityId, generatedModelUrl(done.assetId), { source: 'generated', id: done.assetId });
     return swapped ? done : null;
-  };
-
-  const handleMakeItMove = async (onProgress) => {
-    if (!selection) return null;
-    return rigInPlace(selection.id, onProgress);
   };
 
   // A still character just added: rig it in the background. Things that
@@ -704,6 +702,8 @@ export function App() {
     setIsImporting(true);
     try {
       const { warnings } = await engine.loadScene(doc, resolveAssetUrl);
+      // Still characters in it (from before they learned by themselves) learn to move.
+      engine.listEntities().forEach(autoRigNew);
       setSelection(null);
       setPlayerView(engine.playerView);
       setWorldTitle(engine.sceneMeta.title);
@@ -836,8 +836,6 @@ export function App() {
       try {
         const warnings = await loadWorld(starter.scene);
         engineRef.current.sceneMeta.createdAt = new Date().toISOString();
-        // Its characters learn to move, like ones added by hand.
-        engineRef.current.listEntities().forEach(autoRigNew);
         forgetSaves();
         if (warnings.length) alert('Opened, but some things are missing:\n\n' + warnings.join('\n'));
       } catch (err) {
@@ -1011,7 +1009,6 @@ export function App() {
                 onDelete={handleDelete}
                 onDuplicate={selection.type === 'environment' || selection.isPart ? null : handleDuplicate}
                 onSaveToLibrary={selection.isPart ? null : handleSaveToLibrary}
-                onMakeItMove={handleMakeItMove}
                 onSetVehicle={handleSetVehicle}
                 onFlipPart={handleFlipPart}
                 onSetWander={handleSetWander}

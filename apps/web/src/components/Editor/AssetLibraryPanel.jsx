@@ -7,6 +7,11 @@ import { resolveAssetUrl } from '../../services/publish';
 // a library-card drag apart from, say, a browser file drag.
 export const ASSET_DRAG_MIME = 'application/x-vr-world-builder-asset';
 
+// The card being dragged right now, if any. Browsers only let a drop read
+// the drag's data, so Canvas3D reads this to show where it would land.
+let draggingNow = null;
+export const currentDrag = () => draggingNow;
+
 /**
  * What App.handleAddAsset needs for a card. A kept item loads its `model`
  * (an uploaded file, or a built-in/generated model saved resized) and brings
@@ -88,7 +93,9 @@ export function AssetLibraryPanel({ onAddAsset, isImporting, libraryVersion = 0 
 
   const handleDragStart = (e, item) => {
     e.dataTransfer.effectAllowed = 'copy';
-    e.dataTransfer.setData(ASSET_DRAG_MIME, JSON.stringify(toPayload(item)));
+    const payload = toPayload(item);
+    draggingNow = payload;
+    e.dataTransfer.setData(ASSET_DRAG_MIME, JSON.stringify(payload));
     // Fallback plain-text payload so a drop handler that only reads text
     // still gets something useful.
     e.dataTransfer.setData('text/plain', item.url);
@@ -193,6 +200,7 @@ export function AssetLibraryPanel({ onAddAsset, isImporting, libraryVersion = 0 
       key={item.kept ? `kept-${item.id}` : item.id}
       draggable={!busy}
       onDragStart={(e) => handleDragStart(e, item)}
+      onDragEnd={() => (draggingNow = null)}
       onClick={() => handleCardClick(item)}
       style={item.kept ? keptCardStyle : cardStyle}
       title={`Drag onto the scene, or click to add "${item.name}"`}

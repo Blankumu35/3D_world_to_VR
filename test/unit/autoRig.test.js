@@ -52,6 +52,13 @@ test('the Man gets a two-legged skeleton and four moves', async () => {
   }
 });
 
+test('the Super Human (a T-pose) gets a two-legged skeleton too', async () => {
+  const { glb, rigType } = await autoRig(await model('super_human.glb'));
+  assert.equal(rigType, 'biped');
+  const root = (await io.readBinary(new Uint8Array(glb))).getRoot();
+  assert.deepEqual(root.listAnimations().map((a) => a.getName()).sort(), ['Idle', 'Jump', 'Run', 'Walk']);
+});
+
 test('a model that already moves is refused with a reason', async () => {
   await assert.rejects(autoRig(await model('fox.glb')), (err) => err instanceof RigError && /already moves/.test(err.message));
 });
