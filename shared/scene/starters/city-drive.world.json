@@ -1,0 +1,102 @@
+{
+  "version": 2,
+  "meta": {
+    "title": "City drive",
+    "createdAt": "2026-12-15T00:00:00.000Z",
+    "updatedAt": "2026-12-15T00:00:00.000Z"
+  },
+  "environment": {
+    "sky": {
+      "type": "dynamic"
+    },
+    "ground": {
+      "type": "color",
+      "color": "#475261"
+    },
+    "lighting": {
+      "timeOfDay": 15,
+      "shadows": true
+    },
+    "ambience": {
+      "birds": true,
+      "sounds": true,
+      "volume": 0.5
+    },
+    "weather": {
+      "type": "cloudy"
+    }
+  },
+  "entities": [
+    {
+      "id": "city-drive-city",
+      "name": "City",
+      "type": "environment",
+      "asset": {
+        "source": "builtin",
+        "id": "city"
+      },
+      "position": [
+        0,
+        0.736,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "baseScale": 1,
+      "scaleLevel": 0,
+      "interaction": null
+    },
+    {
+      "id": "city-drive-car",
+      "name": "Car",
+      "type": "object",
+      "asset": {
+        "source": "builtin",
+        "id": "car"
+      },
+      "position": [
+        1,
+        0.7263,
+        4
+      ],
+      "rotation": [
+        0,
+        90,
+        0
+      ],
+      "baseScale": 0.002073056865579521,
+      "scaleLevel": 33,
+      "vehicle": "drive",
+      "interaction": null
+    },
+    {
+      "id": "city-drive-man",
+      "name": "Man",
+      "type": "object",
+      "asset": {
+        "source": "builtin",
+        "id": "person"
+      },
+      "position": [
+        -3,
+        0.7513,
+        5.5
+      ],
+      "rotation": [
+        0,
+        90,
+        0
+      ],
+      "baseScale": 0.0080730844364852,
+      "scaleLevel": 0,
+      "interaction": null
+    }
+  ],
+  "player": {
+    "entityId": "city-drive-man",
+    "view": "third-person"
+  }
+}

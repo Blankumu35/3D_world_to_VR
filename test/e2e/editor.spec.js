@@ -7,14 +7,16 @@
 // check what happened in the 3D world, which the page itself doesn't show.
 import { test, expect } from '@playwright/test';
 
-/** Opens the editor and collects any errors the page reports. */
-async function openEditor(page) {
+/** Opens the editor and collects any errors the page reports. `welcome`: as on a first visit. */
+async function openEditor(page, { welcome = false } = {}) {
   const errors = [];
   page.on('pageerror', (err) => errors.push(err.message));
   page.on('console', (msg) => {
     // The site has no favicon.ico yet; the browser asking for one isn't a fault in the editor.
     if (msg.type() === 'error' && !msg.location().url.endsWith('/favicon.ico')) errors.push(msg.text());
   });
+  // Not a first visit, so no welcome screen in the way.
+  if (!welcome) await page.addInitScript(() => localStorage.setItem('vr-world-builder.welcomed', '1'));
   await page.goto('/');
   await page.waitForFunction(() => window.__engine?.app);
   return errors;
@@ -322,5 +324,73 @@ test('walking about as the player is not something to undo', async ({ page }) =>
   }, man);
   await wait(page, 1500);
   expect(await page.evaluate(() => window.__engine.history.undo.length)).toBe(1);
+  expect(errors).toEqual([]);
+});
+
+// ---- Starting a world ----
+
+test('a first visit offers ready-made worlds and a tour', async ({ page }) => {
+  const errors = await openEditor(page, { welcome: true });
+  const dialog = page.getByRole('dialog', { name: 'Build a world, then step inside it' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: /Fox meadow/ }).click();
+  await expect(dialog).toBeHidden();
+
+  const names = await page.evaluate(() => window.__engine.listEntities().map((id) => window.__engine.entities.get(id).name).sort());
+  expect(names).toEqual(['Car', 'Fox', 'Fox', 'Man']);
+  await expect(page.getByRole('textbox', { name: 'World name' })).toHaveValue('Fox meadow');
+  expect(await page.evaluate(() => window.__engine.history.undo.length)).toBe(0);
+
+  // "Show me around first" was ticked: six steps, then it closes.
+  const tour = page.getByRole('dialog', { name: 'Tour of the editor' });
+  await expect(tour).toContainText('1 of 6');
+  for (let i = 0; i < 5; i++) await tour.getByRole('button', { name: 'Next' }).click();
+  await expect(tour).toContainText('6 of 6');
+  await tour.getByRole('button', { name: 'Start building' }).click();
+  await expect(tour).toBeHidden();
+
+  // Not shown again.
+  await page.reload();
+  await page.waitForFunction(() => window.__engine?.app);
+  await expect(page.getByRole('dialog', { name: 'Build a world, then step inside it' })).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test('New offers the same choice, and can start empty', async ({ page }) => {
+  const errors = await openEditor(page);
+  await addFromLibrary(page, 'Car');
+  await page.getByRole('button', { name: 'New', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Start a new world' });
+  await expect(dialog).toContainText('Save it first');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  expect(await page.evaluate(() => window.__engine.listEntities().length)).toBe(1);
+
+  await page.getByRole('button', { name: 'New', exact: true }).click();
+  await dialog.getByRole('checkbox').uncheck();
+  await dialog.getByRole('button', { name: 'Start with an empty world' }).click();
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(() => window.__engine.listEntities())).toEqual([]);
+  await expect(page.getByRole('dialog', { name: 'Tour of the editor' })).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test('every ready-made world opens without anything missing', async ({ page }) => {
+  test.setTimeout(180_000);
+  const errors = await openEditor(page);
+  const results = await page.evaluate(async () => {
+    const { STARTERS } = await import('/apps/web/src/starters.js');
+    const { resolveAssetUrl } = await import('/apps/web/src/services/publish.js');
+    const out = [];
+    for (const s of STARTERS) {
+      const { warnings } = await window.__engine.loadScene(s.scene, resolveAssetUrl);
+      out.push({ id: s.id, warnings, things: window.__engine.listEntities().length, player: window.__engine.activePlayerId });
+    }
+    return out;
+  });
+  for (const r of results) {
+    expect(r.warnings, r.id).toEqual([]);
+    expect(r.things, r.id).toBeGreaterThan(1);
+    expect(r.player, r.id).toBeTruthy();
+  }
   expect(errors).toEqual([]);
 });

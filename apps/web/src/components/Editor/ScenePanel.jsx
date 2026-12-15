@@ -22,6 +22,7 @@ export function ScenePanel({
   isBusy,
   guideOpen,
   onToggleGuide,
+  onShowTour,
   onUndo,
   onRedo,
   canUndo,
@@ -41,7 +42,7 @@ export function ScenePanel({
         aria-label="World name"
         style={inputStyle}
       />
-      <div style={groupStyle}>
+      <div style={groupStyle} data-tour="save">
         <button style={buttonStyle} onClick={onNew} disabled={isBusy}>
           New
         </button>
@@ -51,9 +52,8 @@ export function ScenePanel({
         <button style={buttonStyle} onClick={onSave} disabled={isBusy}>
           Save
         </button>
-      </div>
       {onUndo && (
-        <div style={groupStyle}>
+        <div style={{ ...groupStyle, marginLeft: 6 }}>
           <button
             style={canUndo ? iconButtonStyle : disabledIconStyle}
             onClick={onUndo}
@@ -74,18 +74,24 @@ export function ScenePanel({
           </button>
         </div>
       )}
+      </div>
       {(lastSaved || lastAutosave) && (
         <span style={statusStyle} aria-live="polite">
           {lastSaved ? `Saved ${time(lastSaved)}` : `Autosaved ${time(lastAutosave)}`}
         </span>
       )}
       <div style={{ ...groupStyle, marginLeft: 'auto' }}>
+        {onShowTour && (
+          <button style={iconButtonStyle} onClick={onShowTour} title="Show me around" aria-label="Show me around">
+            ?
+          </button>
+        )}
         {onToggleGuide && (
           <button style={guideOpen ? activeButtonStyle : buttonStyle} onClick={onToggleGuide} aria-pressed={!!guideOpen}>
             💬 Ask the guide
           </button>
         )}
-        <button style={vrButtonStyle} onClick={onViewInVR} disabled={isBusy}>
+        <button style={vrButtonStyle} onClick={onViewInVR} disabled={isBusy} data-tour="vr">
           🥽 View in VR
         </button>
       </div>

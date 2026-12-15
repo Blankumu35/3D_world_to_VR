@@ -1,0 +1,106 @@
+{
+  "version": 2,
+  "meta": {
+    "title": "Classroom",
+    "createdAt": "2026-12-15T00:00:00.000Z",
+    "updatedAt": "2026-12-15T00:00:00.000Z"
+  },
+  "environment": {
+    "sky": {
+      "type": "dynamic"
+    },
+    "ground": {
+      "type": "color",
+      "color": "#475261"
+    },
+    "lighting": {
+      "timeOfDay": 12,
+      "shadows": true
+    },
+    "ambience": {
+      "birds": true,
+      "sounds": true,
+      "volume": 0.5
+    },
+    "weather": {
+      "type": "clear"
+    }
+  },
+  "entities": [
+    {
+      "id": "classroom-school",
+      "name": "School",
+      "type": "environment",
+      "asset": {
+        "source": "builtin",
+        "id": "school"
+      },
+      "position": [
+        0,
+        0.0678,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "baseScale": 1,
+      "scaleLevel": 0,
+      "interaction": null
+    },
+    {
+      "id": "classroom-guide",
+      "name": "Guide",
+      "type": "object",
+      "asset": {
+        "source": "builtin",
+        "id": "guide"
+      },
+      "position": [
+        0.5,
+        0.0702,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "baseScale": 0.0080730844364852,
+      "scaleLevel": 0,
+      "interaction": {
+        "label": "Talk to the guide",
+        "action": {
+          "type": "guide"
+        }
+      }
+    },
+    {
+      "id": "classroom-man",
+      "name": "Man",
+      "type": "object",
+      "asset": {
+        "source": "builtin",
+        "id": "person"
+      },
+      "position": [
+        0.5,
+        0.0681,
+        2.5
+      ],
+      "rotation": [
+        0,
+        180,
+        0
+      ],
+      "baseScale": 0.0080730844364852,
+      "scaleLevel": 0,
+      "interaction": null
+    }
+  ],
+  "player": {
+    "entityId": "classroom-man",
+    "view": "first-person"
+  }
+}

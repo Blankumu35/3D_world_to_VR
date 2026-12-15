@@ -30,6 +30,7 @@ export function SidePanel({ tabs, activeTab, onTabChange, collapsed = false, onC
             style={{ ...railButtonStyle, ...(tab.id === current.id ? railButtonActiveStyle : null) }}
             title={tab.label}
             aria-label={tab.label}
+            data-tour={`tab-${tab.id}`}
             onClick={() => {
               onTabChange(tab.id);
               onCollapsedChange?.(false);
@@ -56,6 +57,7 @@ export function SidePanel({ tabs, activeTab, onTabChange, collapsed = false, onC
               key={tab.id}
               role="tab"
               aria-selected={active}
+              data-tour={`tab-${tab.id}`}
               style={active ? tabButtonActiveStyle : tabButtonStyle}
               onClick={() => onTabChange(tab.id)}
             >

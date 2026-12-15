@@ -2,7 +2,7 @@
 // Run with `npm run test:unit`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { validateScene } from '../../shared/scene/validateScene.js';
 import { migrateScene } from '../../shared/scene/migrate.js';
 
@@ -36,4 +36,13 @@ test('an unknown weather type is refused', async () => {
   const scene = migrateScene(await load('example.scene.json'));
   scene.environment.weather = { type: 'hurricane' };
   assert.equal(validateScene(scene).ok, false);
+});
+
+test('every ready-made world is a valid world', async () => {
+  const files = (await readdir(new URL('../../shared/scene/starters/', import.meta.url))).filter((f) => f.endsWith('.world.json'));
+  assert.ok(files.length >= 4, `only ${files.length} starters`);
+  for (const file of files) {
+    const result = validateScene(migrateScene(await load(`starters/${file}`)));
+    assert.deepEqual(result.errors ?? [], [], file);
+  }
 });

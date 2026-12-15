@@ -5,6 +5,8 @@ import { TransformPanel } from './components/Editor/TransformPanel';
 import { SceneListPanel } from './components/Editor/SceneListPanel';
 import { EnvironmentPanel } from './components/Editor/EnvironmentPanel';
 import { ScenePanel } from './components/Editor/ScenePanel';
+import { WelcomeDialog } from './components/Editor/WelcomeDialog';
+import { Tour } from './components/Editor/Tour';
 import { RestorePrompt } from './components/Editor/RestorePrompt';
 import { SidePanel } from './components/Editor/SidePanel';
 import { ViewInVRDialog } from './components/Editor/ViewInVRDialog';
@@ -146,6 +148,9 @@ export function App() {
   const [weather, setWeatherState] = useState('clear');
   // Undo/redo: { canUndo, canRedo, busy }, from the engine's history.
   const [history, setHistory] = useState({ canUndo: false, canRedo: false, busy: false });
+  // Choosing a world to start from: null, 'first' (first visit) or 'new' (New).
+  const [welcome, setWelcome] = useState(null);
+  const [tourOpen, setTourOpen] = useState(false);
   // The current player's (or driven vehicle's) top speed and pick-up, and
   // how fast it's going right now ({ speed, boost }).
   const [playerMovement, setPlayerMovement] = useState(null);
@@ -189,6 +194,7 @@ export function App() {
     } else {
       clearAutosave();
       autosaveReadyRef.current = true;
+      if (!readWelcomed()) setWelcome('first');
     }
   }, []);
 
@@ -762,13 +768,21 @@ export function App() {
     }
   };
 
-  const handleNewScene = () => {
+  // "New" asks which world to start from (WelcomeDialog).
+  const handleNewScene = () => setWelcome('new');
+
+  // After a world is started (empty or ready-made): nothing saved yet.
+  const forgetSaves = () => {
+    setCurrentWorldId(null); // the next Save adds a new world
+    setLastSaved(null);
+    clearAutosave();
+    lastFingerprintRef.current = null;
+    setLastAutosave(null);
+  };
+
+  const startEmptyWorld = () => {
     const engine = engineRef.current;
     if (!engine) return;
-    const ok = window.confirm(
-      'Start a new world? This clears everything on screen. Use "Save world" first if you want to keep it.'
-    );
-    if (!ok) return;
     engine.clearScene();
     engine.sceneMeta = { title: DEFAULT_TITLE, createdAt: new Date().toISOString() };
     setCurrentWorldId(null); // the next Save adds a new world
@@ -782,6 +796,26 @@ export function App() {
     clearAutosave();
     lastFingerprintRef.current = null;
     setLastAutosave(null);
+  };
+
+  // A world from WelcomeDialog: a ready-made one (starters.js), or empty.
+  const handlePickStarter = async (starter, { tour }) => {
+    markWelcomed();
+    if (!starter) {
+      startEmptyWorld();
+    } else {
+      try {
+        const warnings = await loadWorld(starter.scene);
+        engineRef.current.sceneMeta.createdAt = new Date().toISOString();
+        forgetSaves();
+        if (warnings.length) alert('Opened, but some things are missing:\n\n' + warnings.join('\n'));
+      } catch (err) {
+        console.error('Could not open starter world:', err);
+        alert('That world could not be opened.');
+      }
+    }
+    setWelcome(null);
+    if (tour) setTourOpen(true);
   };
 
   // ---- Restore prompt (see components/Editor/RestorePrompt) ----
@@ -807,6 +841,7 @@ export function App() {
     setCurrentWorldId(null);
     setRestoreOffer(null);
     autosaveReadyRef.current = true;
+    setWelcome('new');
   };
 
   // ---- Active player controls (see components/Controls/PlayerModePanel) ----
@@ -844,16 +879,17 @@ export function App() {
           lastSaved={lastSaved}
           onViewInVR={() => setVrDialogOpen(true)}
           lastAutosave={lastAutosave}
-          isBusy={isImporting || !!restoreOffer}
+          isBusy={isImporting || !!restoreOffer || !!welcome}
           guideOpen={guideOpen}
           onToggleGuide={() => setGuideOpen((o) => !o)}
+          onShowTour={() => setTourOpen(true)}
           onUndo={handleUndo}
           onRedo={handleRedo}
           canUndo={history.canUndo && !history.busy && !isImporting}
           canRedo={history.canRedo && !history.busy && !isImporting}
         />
       </header>
-      <aside style={{ ...columnStyle, gridArea: 'left', borderRight: '1px solid #E2E8F0' }}>
+      <aside data-tour="library" style={{ ...columnStyle, gridArea: 'left', borderRight: '1px solid #E2E8F0' }}>
         <SidePanel
           side="left"
           collapsed={collapsed.left}
@@ -874,7 +910,7 @@ export function App() {
           ]}
         />
       </aside>
-      <main style={{ gridArea: 'view', position: 'relative', minWidth: 0, minHeight: 0, overflow: 'hidden' }}>
+      <main data-tour="view" style={{ gridArea: 'view', position: 'relative', minWidth: 0, minHeight: 0, overflow: 'hidden' }}>
         <Canvas3D
           onEngineReady={handleEngineReady}
           onSelectionChange={handleSelectionChange}
@@ -892,7 +928,7 @@ export function App() {
       </main>
       {/* Right-hand column: World / Things / Player as tabs, so only one set
           of controls shows at a time. */}
-      <aside style={{ ...columnStyle, gridArea: 'right', borderLeft: '1px solid #E2E8F0' }}>
+      <aside data-tour="panel" style={{ ...columnStyle, gridArea: 'right', borderLeft: '1px solid #E2E8F0' }}>
       <SidePanel
         side="right"
         collapsed={collapsed.right}
@@ -999,6 +1035,16 @@ export function App() {
           isBusy={isImporting}
         />
       )}
+      {welcome && !restoreOffer && (
+        <WelcomeDialog
+          mode={welcome}
+          hasContent={sceneItems.length > 0}
+          onPick={handlePickStarter}
+          onCancel={welcome === 'new' ? () => setWelcome(null) : null}
+          isBusy={isImporting}
+        />
+      )}
+      {tourOpen && !welcome && <Tour onClose={() => setTourOpen(false)} />}
     </div>
   );
 }
@@ -1018,6 +1064,23 @@ const shellStyle = {
 const columnStyle = { minHeight: 0, overflow: 'hidden', background: '#FFF' };
 
 const RAIL_WIDTH = '52px';
+
+// Set once someone has chosen how to start, so the welcome isn't shown again.
+const WELCOMED_KEY = 'vr-world-builder.welcomed';
+function readWelcomed() {
+  try {
+    return localStorage.getItem(WELCOMED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+function markWelcomed() {
+  try {
+    localStorage.setItem(WELCOMED_KEY, '1');
+  } catch {
+    // private browsing: the welcome just shows again next time
+  }
+}
 const COLLAPSED_KEY = 'vr-world-builder.collapsed-panels';
 
 function readCollapsed() {

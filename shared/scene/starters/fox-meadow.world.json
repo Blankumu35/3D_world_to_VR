@@ -1,0 +1,126 @@
+{
+  "version": 2,
+  "meta": {
+    "title": "Fox meadow",
+    "createdAt": "2026-12-15T00:00:00.000Z",
+    "updatedAt": "2026-12-15T00:00:00.000Z"
+  },
+  "environment": {
+    "sky": {
+      "type": "dynamic"
+    },
+    "ground": {
+      "type": "color",
+      "color": "#6fae4a"
+    },
+    "lighting": {
+      "timeOfDay": 16,
+      "shadows": true
+    },
+    "ambience": {
+      "birds": true,
+      "sounds": true,
+      "volume": 0.5
+    },
+    "weather": {
+      "type": "clear"
+    }
+  },
+  "entities": [
+    {
+      "id": "fox-meadow-fox1",
+      "name": "Fox",
+      "type": "object",
+      "asset": {
+        "source": "builtin",
+        "id": "fox"
+      },
+      "position": [
+        1.8119,
+        0.0013,
+        -1.8895
+      ],
+      "rotation": [
+        0,
+        279.2167,
+        0
+      ],
+      "baseScale": 0.009694941310515348,
+      "scaleLevel": 0,
+      "wander": true,
+      "interaction": null
+    },
+    {
+      "id": "fox-meadow-fox2",
+      "name": "Fox",
+      "type": "object",
+      "asset": {
+        "source": "builtin",
+        "id": "fox"
+      },
+      "position": [
+        -3.9208,
+        0.0013,
+        -4.6546
+      ],
+      "rotation": [
+        0,
+        0.5141,
+        0
+      ],
+      "baseScale": 0.009694941310515348,
+      "scaleLevel": 0,
+      "wander": true,
+      "interaction": null
+    },
+    {
+      "id": "fox-meadow-car",
+      "name": "Car",
+      "type": "object",
+      "asset": {
+        "source": "builtin",
+        "id": "car"
+      },
+      "position": [
+        7,
+        -0.0048,
+        3
+      ],
+      "rotation": [
+        0,
+        330,
+        0
+      ],
+      "baseScale": 0.002073056865579521,
+      "scaleLevel": 33,
+      "vehicle": "drive",
+      "interaction": null
+    },
+    {
+      "id": "fox-meadow-man",
+      "name": "Man",
+      "type": "object",
+      "asset": {
+        "source": "builtin",
+        "id": "person"
+      },
+      "position": [
+        0,
+        0.0003,
+        4
+      ],
+      "rotation": [
+        0,
+        180,
+        0
+      ],
+      "baseScale": 0.0080730844364852,
+      "scaleLevel": 0,
+      "interaction": null
+    }
+  ],
+  "player": {
+    "entityId": "fox-meadow-man",
+    "view": "third-person"
+  }
+}

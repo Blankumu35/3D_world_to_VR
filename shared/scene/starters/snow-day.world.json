@@ -1,0 +1,103 @@
+{
+  "version": 2,
+  "meta": {
+    "title": "Snow day",
+    "createdAt": "2026-12-15T00:00:00.000Z",
+    "updatedAt": "2026-12-15T00:00:00.000Z"
+  },
+  "environment": {
+    "sky": {
+      "type": "dynamic"
+    },
+    "ground": {
+      "type": "color",
+      "color": "#e6ecf1"
+    },
+    "lighting": {
+      "timeOfDay": 14,
+      "shadows": true
+    },
+    "ambience": {
+      "birds": true,
+      "sounds": true,
+      "volume": 0.5
+    },
+    "weather": {
+      "type": "snow"
+    }
+  },
+  "entities": [
+    {
+      "id": "snow-day-car",
+      "name": "Car",
+      "type": "object",
+      "asset": {
+        "source": "builtin",
+        "id": "car"
+      },
+      "position": [
+        4,
+        -0.0048,
+        -1
+      ],
+      "rotation": [
+        0,
+        60,
+        0
+      ],
+      "baseScale": 0.002073056865579521,
+      "scaleLevel": 33,
+      "vehicle": "drive",
+      "interaction": null
+    },
+    {
+      "id": "snow-day-fox",
+      "name": "Fox",
+      "type": "object",
+      "asset": {
+        "source": "builtin",
+        "id": "fox"
+      },
+      "position": [
+        -3,
+        0.0013,
+        -4
+      ],
+      "rotation": [
+        0,
+        136,
+        0
+      ],
+      "baseScale": 0.009694941310515348,
+      "scaleLevel": 0,
+      "wander": true,
+      "interaction": null
+    },
+    {
+      "id": "snow-day-man",
+      "name": "Man",
+      "type": "object",
+      "asset": {
+        "source": "builtin",
+        "id": "person"
+      },
+      "position": [
+        0,
+        0.0003,
+        3
+      ],
+      "rotation": [
+        0,
+        180,
+        0
+      ],
+      "baseScale": 0.0080730844364852,
+      "scaleLevel": 0,
+      "interaction": null
+    }
+  ],
+  "player": {
+    "entityId": "snow-day-man",
+    "view": "third-person"
+  }
+}
