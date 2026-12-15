@@ -206,17 +206,7 @@ export function PromptPanel({ onCreated, disabled }) {
 
         {/* ---- Go / progress ---- */}
         {busy ? (
-          <div style={{ marginTop: 12 }} aria-live="polite">
-            <div style={{ ...rowStyle, justifyContent: 'space-between', fontSize: 13, color: TEXT }}>
-              <span>{job.stage}…</span>
-              <span style={{ color: MUTED }}>{job.progress}%</span>
-            </div>
-            <div style={barTrackStyle}>
-              <div style={{ ...barFillStyle, width: `${Math.max(4, job.progress)}%` }} />
-            </div>
-            {job.previewUrl && <img src={job.previewUrl} alt="The picture being turned into 3D" style={pictureStyle} />}
-            <p style={hintStyle}>This can take a minute. You can keep building while you wait.</p>
-          </div>
+          <MakingProgress job={job} />
         ) : (
           <button type="submit" style={{ ...makeButtonStyle, opacity: canMake ? 1 : 0.5 }} disabled={!canMake}>
             Make it!
@@ -312,7 +302,72 @@ const makeButtonStyle = {
   cursor: 'pointer'
 };
 
+/**
+ * While a model is being made: the steps it goes through (a picture first,
+ * for words; then 3D; then finishing), which one it's on, how long it has
+ * taken, and the server's own words for what's happening now. The 3D step
+ * is most of the wait and the server can't say how far through it is, so
+ * the bar moves on by itself there rather than sitting still.
+ */
+function MakingProgress({ job }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const steps = job.mode === 'image' ? ['Building it in 3D', 'Finishing'] : ['Drawing a picture', 'Building it in 3D', 'Finishing'];
+  const p = job.progress || 0;
+  const finishing = p >= 92 || /download|saving|model file|ready/i.test(job.stage || '');
+  const step = finishing ? steps.length - 1 : p >= 20 || job.mode === 'image' ? steps.length - 2 : 0;
+  const started = Date.parse(job.createdAt) || now;
+  const secs = Math.max(0, Math.round((now - started) / 1000));
+  const elapsed = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+  const building = steps[step] === 'Building it in 3D';
+  return (
+    <div style={{ marginTop: 12 }} aria-live="polite" data-testid="making-progress">
+      <ol style={stepListStyle}>
+        {steps.map((label, i) => (
+          <li key={label} style={i === step ? stepNowStyle : i < step ? stepDoneStyle : stepLaterStyle}>
+            <span style={stepMarkStyle} aria-hidden="true">{i < step ? '✓' : i === step ? '●' : '○'}</span>
+            {label}
+          </li>
+        ))}
+      </ol>
+      <div style={barTrackStyle}>
+        <div style={{ ...barFillStyle, width: `${Math.max(4, p)}%` }} />
+        {building && <div style={barSweepStyle} />}
+      </div>
+      <div style={{ ...rowStyle, justifyContent: 'space-between', fontSize: 12, color: MUTED, marginTop: 4 }}>
+        <span>{job.stage}…</span>
+        <span style={{ fontVariantNumeric: 'tabular-nums' }}>{elapsed}</span>
+      </div>
+      {job.previewUrl && <img src={job.previewUrl} alt="The picture being turned into 3D" style={pictureStyle} />}
+      <p style={hintStyle}>
+        {building ? 'Building in 3D usually takes about a minute. ' : ''}You can keep building while you wait.
+      </p>
+      <style>{'@keyframes making-sweep { from { left: -30%; } to { left: 100%; } }'}</style>
+    </div>
+  );
+}
+
+const stepListStyle = { listStyle: 'none', margin: '0 0 8px', padding: 0, display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 };
+const stepMarkStyle = { display: 'inline-block', width: 18 };
+const stepNowStyle = { color: TEXT, fontWeight: 700 };
+const stepDoneStyle = { color: '#16A34A' };
+const stepLaterStyle = { color: MUTED };
+const barSweepStyle = {
+  position: 'absolute',
+  top: 0,
+  width: '30%',
+  height: '100%',
+  borderRadius: 999,
+  background: 'rgba(255,255,255,0.45)',
+  animation: 'making-sweep 1.6s ease-in-out infinite'
+};
+
 const barTrackStyle = {
+  position: 'relative',
+  overflow: 'hidden',
   height: 10,
   marginTop: 6,
   borderRadius: 999,

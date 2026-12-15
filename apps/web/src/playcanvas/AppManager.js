@@ -1543,6 +1543,7 @@ export class AppManager {
     if (!input) return;
     const done = (cols) => {
       if (record.collision?.key === key) record.collision.cols = cols;
+      for (const [id, r] of this.entities) if (r === record) this.setLoading(`floors:${id}`, null);
     };
     try {
       this.collisionWorker ||= this.createCollisionWorker();
@@ -1566,7 +1567,7 @@ export class AppManager {
       const done = this.collisionJobs.get(id);
       this.collisionJobs.delete(id);
       if (error) console.warn('Could not build environment collision:', error);
-      else done?.(cols);
+      done?.(error ? null : cols);
     };
     return worker;
   }
@@ -3444,6 +3445,7 @@ export class AppManager {
   removeEntity(assetId) {
     const record = this.entities.get(assetId);
     if (!record) return false;
+    this.setLoading(`floors:${assetId}`, null);
     if (this.partPick?.envId === assetId) this.cancelPartPicking();
     if (this.driving?.vehicleId === assetId) this.exitVehicle({ force: true }); // the driver steps out first
     else if (this.driving?.driverId === assetId) this.stopDriving();
@@ -3493,26 +3495,29 @@ export class AppManager {
       exact = false,
       // A spot from surfaceAt ({ x, y, z }): stand it there, on whatever
       // surface that is, instead of on the floor under the camera.
-      dropAt = null
+      dropAt = null,
+      // true: don't show it in the loading panel (setLoadingHandler).
+      quiet = false
     } = options;
     // Undo history waits while models are loading, and a moment after, so
     // whatever the caller does next (turn it into a vehicle, ...) counts
     // as part of adding it.
     this.pendingLoads = (this.pendingLoads || 0) + 1;
     const done = () => setTimeout(() => (this.pendingLoads -= 1), 0);
-    const loading = new Promise((resolve, reject) => {
+    // The loading panel: what's loading and how far it has got.
+    const loadKey = `load:${assetId}`;
+    let finished = false; // late progress reports (a place's last files) are ignored after this
+    const show = (info) => !quiet && !finished && this.setLoading(loadKey, info && { name, kind: type, ...info });
+    show({ stage: 'Downloading', progress: null });
+    const loading = this.fetchModel(source, (progress) => show({ stage: 'Downloading', progress })).then(
+      ({ url, filename, revoke }) =>
+        new Promise((resolve, reject) => {
       if (!this.app) return reject(new Error('PlayCanvas application not ready'));
+      show({ stage: 'Setting it up', progress: 1 });
 
-      let fileUrl = source;
-      let isObjectUrl = false;
-
-      if (source instanceof Blob || source instanceof File) {
-        fileUrl = URL.createObjectURL(source);
-        isObjectUrl = true;
-      }
-
-      this.app.assets.loadFromUrl(fileUrl, 'container', (err, asset) => {
-        if (isObjectUrl) URL.revokeObjectURL(fileUrl);
+      const fileUrl = url;
+      this.app.assets.loadFromUrlAndFilename(fileUrl, filename, 'container', (err, asset) => {
+        if (revoke) URL.revokeObjectURL(fileUrl);
 
         if (err || !asset || !asset.resource) {
           console.error('Failed to load 3D model container:', err);
@@ -3594,9 +3599,119 @@ export class AppManager {
         if (autoSelect) this.selectEntity(assetId);
         resolve(entity);
       });
-    });
+        })
+    );
+    const finish = () => {
+      show(null);
+      finished = true;
+    };
+    loading.then(
+      () => {
+        finish();
+        // A place's floors and walls are worked out in the background
+        // (getCollisionShape); until then things dropped in it land on the
+        // ground underneath, so that shows too.
+        const record = this.entities.get(assetId);
+        if (!quiet && record?.type === 'environment') {
+          this.getCollisionShape(record);
+          if (record.collision && !record.collision.cols) {
+            this.setLoading(`floors:${assetId}`, { name, kind: 'environment', stage: 'Finding its floors and walls', progress: null });
+          }
+        }
+      },
+      finish
+    );
     loading.then(done, done);
     return loading;
+  }
+
+  /**
+   * Gets a model ready for PlayCanvas, reporting how much has arrived:
+   * onProgress(0..1, or null when the size isn't known). A single .glb is
+   * downloaded here and counted in bytes; a .gltf with separate files (the
+   * City has a hundred pictures) is counted in files as PlayCanvas fetches
+   * them. Resolves to { url, filename, revoke }.
+   */
+  async fetchModel(source, onProgress) {
+    if (source instanceof Blob || source instanceof File) {
+      return { url: URL.createObjectURL(source), filename: source.name || 'model.glb', revoke: true };
+    }
+    const url = String(source);
+    const path = url.split(/[?#]/)[0];
+    if (/\.glb$/i.test(path)) {
+      try {
+        const res = await fetch(url);
+        if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+        const total = Number(res.headers.get('content-length')) || 0;
+        const reader = res.body.getReader();
+        const chunks = [];
+        let got = 0;
+        let last = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          got += value.length;
+          const now = performance.now();
+          if (now - last > 100) {
+            last = now;
+            onProgress(total ? Math.min(1, got / total) : null);
+          }
+        }
+        onProgress(1);
+        const blob = new Blob(chunks, { type: 'model/gltf-binary' });
+        return { url: URL.createObjectURL(blob), filename: path.split('/').pop() || 'model.glb', revoke: true };
+      } catch {
+        return { url, filename: null, revoke: false }; // let PlayCanvas try it itself
+      }
+    }
+    if (/\.gltf$/i.test(path) && typeof PerformanceObserver !== 'undefined') {
+      try {
+        const doc = await (await fetch(url)).json();
+        const base = new URL(url, window.location.href);
+        const files = new Set(
+          [...(doc.buffers || []), ...(doc.images || [])]
+            .map((b) => b.uri)
+            .filter((u) => u && !u.startsWith('data:'))
+            .map((u) => new URL(u, base).href)
+        );
+        if (files.size) {
+          const seen = new Set();
+          const observer = new PerformanceObserver((list) => {
+            list.getEntries().forEach((e) => files.has(e.name) && seen.add(e.name));
+            onProgress(seen.size / files.size);
+            if (seen.size >= files.size) observer.disconnect();
+          });
+          observer.observe({ type: 'resource', buffered: false });
+          setTimeout(() => observer.disconnect(), 120000);
+        }
+      } catch {
+        // can't count its files: the bar just moves without a number
+      }
+    }
+    return { url, filename: null, revoke: false };
+  }
+
+  // ------------------------------------------------------------------
+  // Loading panel: what's being fetched or got ready, for App to show.
+  // Each item is { key, name, kind, stage, progress (0..1 or null) }.
+  // ------------------------------------------------------------------
+
+  setLoadingHandler(fn) {
+    this.onLoadingChange = fn;
+    this.emitLoading();
+  }
+
+  /** Adds, updates (info) or removes (null) one item of the loading panel. */
+  setLoading(key, info) {
+    this.loadingNow ||= new Map();
+    if (info) this.loadingNow.set(key, { key, since: this.loadingNow.get(key)?.since || Date.now(), ...info });
+    else if (!this.loadingNow.delete(key)) return;
+    this.emitLoading();
+  }
+
+  emitLoading() {
+    this.onLoadingChange?.(Array.from(this.loadingNow?.values() || []));
   }
 
   /**
@@ -4456,7 +4571,8 @@ export class AppManager {
       type: 'object',
       assetRef,
       autoSelect: false,
-      exact: true
+      exact: true,
+      quiet: true // App shows "learning to move" for this
     });
     const fresh = this.entities.get(tempId);
     this.entities.delete(tempId);
@@ -4521,6 +4637,13 @@ export class AppManager {
       };
       h.undo.forEach(patch);
       h.redo.forEach(patch);
+      // Where it stands now, too: putting the new feet where the old ones
+      // were can move it a hair, and that isn't a change to undo either.
+      const here = h.current.state.entities.find((e) => e.id === assetId);
+      if (here) {
+        const q = fresh.entity.getPosition();
+        here.position = [round4(q.x), round4(q.y), round4(q.z)];
+      }
       patch(h.current);
     }
     this.emitEntitiesChange();

@@ -773,3 +773,39 @@ test('in Eyes view you look out of the character, not at the inside of its head'
   expect(await drawn()).toBe(true);
   expect(errors).toEqual([]);
 });
+
+// ---- Loading feedback ----
+
+test('a big model shows how much has downloaded, then the panel goes', async ({ page, context }) => {
+  test.setTimeout(120_000);
+  const errors = await openEditor(page);
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('Network.enable');
+  await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+  await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 40, downloadThroughput: 3 * 1024 * 1024, uploadThroughput: 1e6 });
+
+  await page.getByTitle('Drag onto the scene, or click to add "Super Human"').click();
+  const panel = page.getByRole('status', { name: 'Loading' });
+  await expect(panel).toContainText('Super Human');
+  await expect(panel).toContainText(/Downloading \d+%/);
+  await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  await expect(panel).toBeHidden({ timeout: 90_000 }); // downloaded, set up, and learned to move
+  expect(errors).toEqual([]);
+});
+
+test('making a model shows its steps and how long it has taken', async ({ page }) => {
+  const errors = await openEditor(page);
+  await page.getByRole('tab', { name: /Make/ }).click();
+  const practice = page.getByRole('button', { name: 'Practice' });
+  test.skip(!(await practice.isEnabled()), 'the server running already has practice mode off');
+  await practice.click();
+  await page.getByRole('textbox').last().fill('a red rocket');
+  await page.getByRole('button', { name: 'Make it!' }).click();
+  const progress = page.getByTestId('making-progress');
+  await expect(progress).toContainText('Drawing a picture');
+  await expect(progress).toContainText('Building it in 3D');
+  await expect(progress).toContainText(/\d:\d\d/);
+  await expect(progress).toContainText('✓'); // a step done
+  await expect(progress).toBeHidden({ timeout: 30_000 });
+  expect(errors).toEqual([]);
+});

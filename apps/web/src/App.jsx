@@ -7,6 +7,7 @@ import { EnvironmentPanel } from './components/Editor/EnvironmentPanel';
 import { ScenePanel } from './components/Editor/ScenePanel';
 import { WelcomeDialog } from './components/Editor/WelcomeDialog';
 import { Tour } from './components/Editor/Tour';
+import { LoadingPanel } from './components/Editor/LoadingPanel';
 import { RestorePrompt } from './components/Editor/RestorePrompt';
 import { SidePanel } from './components/Editor/SidePanel';
 import { ViewInVRDialog } from './components/Editor/ViewInVRDialog';
@@ -151,6 +152,8 @@ export function App() {
   // Choosing a world to start from: null, 'first' (first visit) or 'new' (New).
   const [welcome, setWelcome] = useState(null);
   const [tourOpen, setTourOpen] = useState(false);
+  // What's loading right now, for the panel over the 3D view (LoadingPanel).
+  const [loadingItems, setLoadingItems] = useState([]);
   // 'rich' | 'simple': how the 3D view is drawn on this computer (graphics.js).
   const [graphics, setGraphicsState] = useState(readGraphics);
   // The current player's (or driven vehicle's) top speed and pick-up, and
@@ -176,6 +179,7 @@ export function App() {
     if (readGraphics()) engineInstance.setGraphics(readGraphics());
     setGraphicsState(engineInstance.getGraphics());
     engineInstance.setHistoryChangeHandler(setHistory);
+    engineInstance.setLoadingHandler(setLoadingItems);
     engineInstance.setSpeedChangeHandler(setSpeedInfo);
     engineInstance.setDrivingChangeHandler((d) => {
       setDriving(d);
@@ -405,17 +409,30 @@ export function App() {
     if (!before.assetId || !RIGGABLE_SOURCES.includes(before.source)) {
       throw new Error('Keep it in My things first, then it can learn to move.');
     }
-    const { job } = await startRig({ source: before.source, id: before.assetId }, before.name);
-    onProgress?.(job);
-    const done = job.status === 'done' ? job : await waitForJob(job.id, onProgress, { intervalMs: 700 });
-    if (done.status !== 'done') throw new Error(done.error || 'It could not learn to move.');
+    // Shown in the loading panel while it works.
+    const loadKey = `rig:${entityId}`;
+    const show = (stage) => engine.setLoading(loadKey, { name: before.name, kind: 'rig', stage, progress: null });
+    show('Learning to move');
+    const progress = (job) => {
+      show(job?.status === 'running' && job.stage ? job.stage : job?.status === 'done' ? 'Getting it ready' : 'Learning to move');
+      onProgress?.(job);
+    };
+    try {
+      const { job } = await startRig({ source: before.source, id: before.assetId }, before.name);
+      progress(job);
+      const done = job.status === 'done' ? job : await waitForJob(job.id, progress, { intervalMs: 700 });
+      if (done.status !== 'done') throw new Error(done.error || 'It could not learn to move.');
 
-    // The engine may have been torn down, or the thing deleted or changed
-    // (undo), meanwhile.
-    const now = engineRef.current === engine && engine.getTransform(entityId);
-    if (!now || now.assetId !== before.assetId || now.animated) return null;
-    const swapped = await engine.swapModel(entityId, generatedModelUrl(done.assetId), { source: 'generated', id: done.assetId });
-    return swapped ? done : null;
+      // The engine may have been torn down, or the thing deleted or changed
+      // (undo), meanwhile.
+      const now = engineRef.current === engine && engine.getTransform(entityId);
+      if (!now || now.assetId !== before.assetId || now.animated) return null;
+      show('Getting it ready');
+      const swapped = await engine.swapModel(entityId, generatedModelUrl(done.assetId), { source: 'generated', id: done.assetId });
+      return swapped ? done : null;
+    } finally {
+      engine.setLoading(loadKey, null);
+    }
   };
 
   // A still character just added: rig it in the background. Things that
@@ -947,6 +964,7 @@ export function App() {
           onDropAsset={handleDropAsset}
           onPlayerChange={handlePlayerChange}
         />
+        <LoadingPanel items={loadingItems} />
         <CharacterControls
           onMoveInputChange={handleMoveInputChange}
           driving={driving?.mode || null}

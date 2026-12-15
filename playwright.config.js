@@ -26,7 +26,8 @@ export default defineConfig({
     },
   },
   webServer: [
-    { command: 'node server/index.js', port: 3001, reuseExistingServer: true, timeout: 30_000 },
+    // Practice mode: the "Make" tests get a model from the library instead of calling the AI.
+    { command: 'node server/index.js', port: 3001, reuseExistingServer: true, timeout: 30_000, env: { GENERATION_PRACTICE: '1' } },
     { command: 'npx vite --port 5173 --strictPort', port: 5173, reuseExistingServer: true, timeout: 60_000 },
   ],
 });
