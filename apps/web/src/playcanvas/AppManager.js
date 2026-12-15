@@ -13,6 +13,7 @@ import { Ambience } from './ambience.js';
 import { Birds } from './birds.js';
 import { Weather, WEATHER_TYPES } from './weather.js';
 import { Otherworld } from './otherworld.js';
+import { Graphics } from './graphics.js';
 import { raycastEnvironment, selectPart, buildPartEntity, removeFromEnvironment, putBackInEnvironment, PART_REACH } from './environmentParts.js';
 import { validateScene } from '../../../../shared/scene/validateScene.js';
 import { migrateScene, CURRENT_SCENE_VERSION } from '../../../../shared/scene/migrate.js';
@@ -260,6 +261,8 @@ export class AppManager {
     this.app = null;
     this.camera = null;
     this.readOnly = !!options.readOnly;
+    // 'rich' | 'simple' (see graphics.js). Phones and headsets start simple.
+    this.graphicsLevel = options.graphics || (pc.platform.mobile ? 'simple' : 'rich');
 
     /**
      * @type {Map<string, {
@@ -453,6 +456,8 @@ export class AppManager {
     });
     this.app.root.addChild(this.camera);
     this.updateCamera();
+    // Tone mapping, soft shadows, glow (see graphics.js).
+    this.graphics = new Graphics(this.app, this.camera.camera, this.graphicsLevel);
 
     // The sun (or moon): one directional light, moved and recoloured by
     // applyLighting(). Shadow settings are a compromise for Quest headsets:
@@ -3331,6 +3336,7 @@ export class AppManager {
   handleXRStart() {
     const pose = this.getVRStartPose();
     this.inVR = true;
+    this.graphics?.setXR(true);
 
     this.xrRig.setPosition(pose.x, 0, pose.z);
     this.xrRig.setEulerAngles(0, pose.yaw, 0);
@@ -3353,6 +3359,7 @@ export class AppManager {
     const head = this.camera.getPosition().clone();
     const forward = this.camera.forward.clone();
     this.inVR = false;
+    this.graphics?.setXR(false);
     this.camera.reparent(this.app.root);
 
     if (this.xrHiddenId && this.entities.has(this.xrHiddenId)) {
@@ -4012,6 +4019,98 @@ export class AppManager {
   }
 
   /**
+   * Puts a different model in place of a thing, keeping its id, name,
+   * place, size, turn and settings: used to swap a still character for its
+   * moving ("rigged") version. If it was the player or selected, it still
+   * is. Undo history is rewritten as if it had always been the new model,
+   * so the swap isn't a step of its own. Resolves to true if it was swapped.
+   */
+  async swapModel(assetId, source, assetRef) {
+    const record = this.entities.get(assetId);
+    if (!record || record.part || record.type === 'environment') return false;
+    const oldRef = JSON.stringify(record.assetRef || null);
+
+    // Load the new one first, under a temporary id, so a failed load leaves
+    // the old one alone and the old one carries on meanwhile.
+    const tempId = `${assetId}__swap`;
+    const start = record.entity.getPosition();
+    await this.loadGlbAsset(tempId, source, [start.x, start.y, start.z], {
+      name: record.name,
+      type: 'object',
+      assetRef,
+      autoSelect: false,
+      exact: true
+    });
+    const fresh = this.entities.get(tempId);
+    this.entities.delete(tempId);
+    const stillHere = this.entities.get(assetId) === record && JSON.stringify(record.assetRef || null) === oldRef;
+    // A driver sitting in a car is out of sight; leave it be.
+    const inCar = this.driving && (this.driving.driverId === assetId || this.driving.vehicleId === assetId);
+    if (!fresh || !stillHere || inCar) {
+      fresh?.entity.destroy();
+      return false;
+    }
+
+    // Where it is and how it's turned now (it may have walked on meanwhile),
+    // and as tall as it is now.
+    const before = this.getWorldAabb(record.entity);
+    const p = record.entity.getPosition();
+    fresh.entity.setPosition(p.x, p.y, p.z);
+    fresh.rotation = [...record.rotation];
+    fresh.scaleLevel = record.scaleLevel;
+    const apply = () => {
+      const factor = levelToFactor(fresh.scaleLevel);
+      fresh.entity.setLocalScale(fresh.baseScale * factor, fresh.baseScale * factor, fresh.baseScale * factor);
+      const q = new pc.Quat().setFromEulerAngles(fresh.rotation[0], fresh.rotation[1], fresh.rotation[2]);
+      fresh.entity.setLocalRotation(q.mul(fresh.baseRotation));
+    };
+    apply();
+    const after = this.getWorldAabb(fresh.entity);
+    if (before && after && after.halfExtents.y > 1e-6) {
+      fresh.baseScale *= before.halfExtents.y / after.halfExtents.y;
+      apply();
+    }
+    const placed = this.getWorldAabb(fresh.entity);
+    if (before && placed) {
+      // Feet where the old feet were.
+      fresh.entity.setPosition(p.x, p.y + (before.center.y - before.halfExtents.y) - (placed.center.y - placed.halfExtents.y), p.z);
+    }
+
+    // Everything else about it carries over.
+    fresh.name = record.name;
+    fresh.interactable = record.interactable;
+    fresh.movement = record.movement;
+    fresh.vehicle = record.vehicle;
+    fresh.wanderState = null;
+
+    // The swap itself: same id, same place in the list. The player and the
+    // selection simply point at the new model now.
+    this.entities.set(assetId, fresh);
+    record.entity.destroy();
+    this.vertical = this.activePlayerId === assetId ? null : this.vertical;
+    if (this.selectedId === assetId) this.emitTransform(assetId);
+
+    // Undo history: it was always this model, so the swap isn't a step.
+    const h = this.history;
+    if (h) {
+      const patch = (snap) => {
+        snap.state.entities.forEach((e) => {
+          if (e.id === assetId && JSON.stringify(e.assetRef) === oldRef) {
+            e.assetRef = assetRef ? { ...assetRef } : null;
+            e.baseScale = fresh.baseScale;
+          }
+        });
+        snap.key = this.historyKey(snap.state);
+      };
+      h.undo.forEach(patch);
+      h.redo.forEach(patch);
+      patch(h.current);
+    }
+    this.emitEntitiesChange();
+    return true;
+  }
+
+  /**
    * A copy of a placed object, next to it, with the same size, turn and
    * settings. Resolves to the copy's id (and selects it), or null for
    * something that can't be copied: an environment, or a thing taken out
@@ -4190,7 +4289,18 @@ export class AppManager {
   // Cleanup
   // ------------------------------------------------------------------
 
+  /** 'rich' or 'simple' (see graphics.js). VR is always drawn simple. */
+  setGraphics(level) {
+    this.graphics?.setLevel(level);
+  }
+
+  getGraphics() {
+    return this.graphics?.level || 'rich';
+  }
+
   destroy() {
+    this.graphics?.destroy();
+    this.graphics = null;
     this.ambience?.destroy();
     this.ambience = null;
     this.resizeObserver?.disconnect();

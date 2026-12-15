@@ -151,6 +151,8 @@ export function App() {
   // Choosing a world to start from: null, 'first' (first visit) or 'new' (New).
   const [welcome, setWelcome] = useState(null);
   const [tourOpen, setTourOpen] = useState(false);
+  // 'rich' | 'simple': how the 3D view is drawn on this computer (graphics.js).
+  const [graphics, setGraphicsState] = useState(readGraphics);
   // The current player's (or driven vehicle's) top speed and pick-up, and
   // how fast it's going right now ({ speed, boost }).
   const [playerMovement, setPlayerMovement] = useState(null);
@@ -171,6 +173,8 @@ export function App() {
     setAmbienceState(engineInstance.getAmbience());
     setWeatherState(engineInstance.getWeather());
     engineInstance.setAssetResolver(resolveAssetUrl);
+    if (readGraphics()) engineInstance.setGraphics(readGraphics());
+    setGraphicsState(engineInstance.getGraphics());
     engineInstance.setHistoryChangeHandler(setHistory);
     engineInstance.setSpeedChangeHandler(setSpeedInfo);
     engineInstance.setDrivingChangeHandler((d) => {
@@ -313,6 +317,7 @@ export function App() {
       // Library items can come with a behaviour, e.g. the Guide opens its chat.
       if (interaction) engineRef.current.setInteractable(assetId, interaction);
       if (vehicle) engineRef.current.setVehicle(assetId, true);
+      if (!isEnvironment) autoRigNew(assetId);
 
       if (isEnvironment) {
         // Move the viewpoint to stand at the centre of a newly-added
@@ -383,42 +388,54 @@ export function App() {
     return item;
   };
 
-  // "Make it move" (TransformPanel): rigs the selected AI-made model and puts
-  // the moving version where it stood, at the same size and turn. If it was
-  // the player, the new one becomes the player. onProgress(job) gets each
-  // poll so the button can show the stage. Throws with a child-readable
-  // message on failure.
-  const handleMakeItMove = async (onProgress) => {
+  // Making characters move: the server gives a still model a skeleton and
+  // moves (server/generate/autoRig.js), and the moving version takes its
+  // place in the world (AppManager.swapModel): same name, place, size and
+  // turn, still the player if it was. Characters added to the world get this
+  // by themselves (autoRigNew); "Make it move" (TransformPanel) asks for it.
+  // The server rigs each model once and remembers models it can't rig.
+  // onProgress(job) gets each poll. Throws with a child-readable message.
+  const rigInPlace = async (entityId, onProgress) => {
     const engine = engineRef.current;
-    if (!engine || !selection) return null;
-    const entityId = selection.id;
-    const before = engine.getTransform(entityId);
-    if (!before || !before.assetId || !['generated', 'builtin', 'upload'].includes(before.source)) {
+    const before = engine?.getTransform(entityId);
+    if (!before) return null;
+    if (!before.assetId || !RIGGABLE_SOURCES.includes(before.source)) {
       throw new Error('Keep it in My things first, then it can learn to move.');
     }
     const { job } = await startRig({ source: before.source, id: before.assetId }, before.name);
     onProgress?.(job);
-    const done = await waitForJob(job.id, onProgress);
+    const done = job.status === 'done' ? job : await waitForJob(job.id, onProgress, { intervalMs: 700 });
     if (done.status !== 'done') throw new Error(done.error || 'It could not learn to move.');
 
-    // The engine may have been torn down, or the object deleted, meanwhile.
-    if (engineRef.current !== engine || !engine.getTransform(entityId)) return done;
-    const info = engine.getSaveInfo(entityId);
-    const wasPlayer = engine.activePlayerId === entityId;
-    const newId = `obj_${Date.now()}`;
-    await engine.loadGlbAsset(newId, generatedModelUrl(done.assetId), before.position, {
-      name: before.name,
-      type: 'object',
-      assetRef: { source: 'generated', id: done.assetId },
-      autoSelect: false
-    });
-    // The rigged file is a different model, so its import size is worked out
-    // afresh; only the user's size level and turn carry over.
-    engine.applyPreset(newId, { scaleLevel: info.preset.scaleLevel, rotation: info.preset.rotation });
-    engine.removeEntity(entityId);
-    if (wasPlayer) engine.setActivePlayer(newId);
-    engine.selectEntity(newId);
-    return done;
+    // The engine may have been torn down, or the thing deleted or changed
+    // (undo), meanwhile.
+    const now = engineRef.current === engine && engine.getTransform(entityId);
+    if (!now || now.assetId !== before.assetId || now.animated) return null;
+    const swapped = await engine.swapModel(entityId, generatedModelUrl(done.assetId), { source: 'generated', id: done.assetId });
+    return swapped ? done : null;
+  };
+
+  const handleMakeItMove = async (onProgress) => {
+    if (!selection) return null;
+    return rigInPlace(selection.id, onProgress);
+  };
+
+  // A still character just added: rig it in the background. Things that
+  // aren't characters (a car, a lamp) are refused by the rigger and simply
+  // stay as they are.
+  const autoRigNew = (entityId) => {
+    const t = engineRef.current?.getTransform(entityId);
+    if (!t || t.type === 'environment' || t.animated || t.vehicle || t.isPart) return;
+    if (!t.assetId || !RIGGABLE_SOURCES.includes(t.source)) return;
+    rigInPlace(entityId)
+      .then((done) => {
+        if (done && engineRef.current?.activePlayerId !== entityId) {
+          showInteractionMessage(`🚶 ${t.name} can move now. Play as it in 🎮 Player.`);
+        }
+      })
+      .catch(() => {
+        // Not a character, or the server is off: it just stays still.
+      });
   };
 
   // Dropped from the AssetLibraryPanel onto the canvas
@@ -527,7 +544,8 @@ export function App() {
   // A copy next to it, selected (see AppManager.duplicateEntity).
   const handleDuplicate = withSelection(async (engine, id) => {
     try {
-      await engine.duplicateEntity(id);
+      const copy = await engine.duplicateEntity(id);
+      if (copy) autoRigNew(copy); // a copy of a still character, made while it was learning
     } catch (err) {
       console.error('Could not duplicate:', err);
       alert('Could not make a copy of that.');
@@ -626,6 +644,17 @@ export function App() {
   const handleSetTimeOfDay = (hours) => {
     engineRef.current?.setTimeOfDay(hours);
     setLighting((prev) => ({ ...prev, timeOfDay: hours }));
+  };
+
+  // A setting for this computer, kept in the browser rather than the world.
+  const handleGraphicsChange = (level) => {
+    engineRef.current?.setGraphics(level);
+    setGraphicsState(level);
+    try {
+      localStorage.setItem(GRAPHICS_KEY, level);
+    } catch {
+      // private browsing: it's just not remembered
+    }
   };
 
   const handleSetShadows = (enabled) => {
@@ -807,6 +836,8 @@ export function App() {
       try {
         const warnings = await loadWorld(starter.scene);
         engineRef.current.sceneMeta.createdAt = new Date().toISOString();
+        // Its characters learn to move, like ones added by hand.
+        engineRef.current.listEntities().forEach(autoRigNew);
         forgetSaves();
         if (warnings.length) alert('Opened, but some things are missing:\n\n' + warnings.join('\n'));
       } catch (err) {
@@ -955,6 +986,8 @@ export function App() {
                 onAmbienceChange={handleAmbienceChange}
                 weather={weather}
                 onWeatherChange={handleWeatherChange}
+                graphics={graphics}
+                onGraphicsChange={handleGraphicsChange}
                 isBusy={isImporting}
               />
             )
@@ -1064,6 +1097,20 @@ const shellStyle = {
 const columnStyle = { minHeight: 0, overflow: 'hidden', background: '#FFF' };
 
 const RAIL_WIDTH = '52px';
+
+// Where a model must be kept for the server to rig it (see rigInPlace).
+const RIGGABLE_SOURCES = ['generated', 'builtin', 'upload'];
+
+// Rich or simple picture, chosen in the World tab (see graphics.js).
+const GRAPHICS_KEY = 'vr-world-builder.graphics';
+function readGraphics() {
+  try {
+    const level = localStorage.getItem(GRAPHICS_KEY);
+    return level === 'rich' || level === 'simple' ? level : null;
+  } catch {
+    return null;
+  }
+}
 
 // Set once someone has chosen how to start, so the welcome isn't shown again.
 const WELCOMED_KEY = 'vr-world-builder.welcomed';

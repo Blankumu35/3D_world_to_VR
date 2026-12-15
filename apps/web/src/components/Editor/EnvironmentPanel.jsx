@@ -59,6 +59,8 @@ export function EnvironmentPanel({
   onAmbienceChange,
   weather,
   onWeatherChange,
+  graphics,
+  onGraphicsChange,
   isBusy
 }) {
   const skyFileInputRef = useRef(null);
@@ -258,8 +260,36 @@ export function EnvironmentPanel({
           onChange={handleTerrainFile}
         />
       </div>
+
+      {/* ---- Picture (this computer only, not saved with the world) ---- */}
+      {onGraphicsChange && (
+        <div style={sectionStyle}>
+          <span style={sectionLabelStyle}>Picture on this computer</span>
+          <div style={rowStyle}>
+            {GRAPHICS_CHOICES.map((g) => (
+              <button
+                key={g.id}
+                style={graphics === g.id ? chipActiveStyle : chipStyle}
+                aria-pressed={graphics === g.id}
+                onClick={() => onGraphicsChange(g.id)}
+              >
+                {g.label}
+              </button>
+            ))}
+          </div>
+          <p style={{ ...hintStyle, marginBottom: 0 }}>
+            Rich adds soft shadows under things, smooth edges and a gentle glow. Pick Simple if moving about feels slow.
+            In VR the picture is always simple, to keep the headset smooth.
+          </p>
+        </div>
+      )}
     </div>
   );
 }
+
+const GRAPHICS_CHOICES = [
+  { id: 'rich', label: '✨ Rich' },
+  { id: 'simple', label: '⚡ Simple' }
+];
 
 export default EnvironmentPanel;

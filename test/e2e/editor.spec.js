@@ -45,6 +45,17 @@ const positionOf = (page, id) =>
 
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2]);
 
+/** Waits until a thing has been swapped for its moving version; returns its model ref. */
+const movesBy = (page, id) =>
+  page
+    .waitForFunction((id) => {
+      const r = window.__engine.entities.get(id);
+      return r?.animation && r.assetRef?.source === 'generated' ? r.assetRef.id : null;
+    }, id, { timeout: 30_000 })
+    .then((h) => h.jsonValue());
+
+const heightOf = (page, id) => page.evaluate((id) => window.__engine.getWorldAabb(window.__engine.entities.get(id).entity).halfExtents.y * 2, id);
+
 /** Lets the 3D world run for a while (it keeps animating by itself). */
 const wait = (page, ms) => page.waitForTimeout(ms);
 
@@ -339,6 +350,9 @@ test('a first visit offers ready-made worlds and a tour', async ({ page }) => {
   const names = await page.evaluate(() => window.__engine.listEntities().map((id) => window.__engine.entities.get(id).name).sort());
   expect(names).toEqual(['Car', 'Fox', 'Fox', 'Man']);
   await expect(page.getByRole('textbox', { name: 'World name' })).toHaveValue('Fox meadow');
+  // The Man in it learns to move, as if he'd been added by hand.
+  const man = await page.evaluate(() => window.__engine.listEntities().find((id) => window.__engine.entities.get(id).name === 'Man'));
+  await movesBy(page, man);
   expect(await page.evaluate(() => window.__engine.history.undo.length)).toBe(0);
 
   // "Show me around first" was ticked: six steps, then it closes.
@@ -392,5 +406,105 @@ test('every ready-made world opens without anything missing', async ({ page }) =
     expect(r.things, r.id).toBeGreaterThan(1);
     expect(r.player, r.id).toBeTruthy();
   }
+  expect(errors).toEqual([]);
+});
+
+// ---- Picture quality ----
+
+/** What the 3D view is drawing: 'rich' (extra passes) or 'simple', and whether the passes are really on. */
+const picture = (page) =>
+  page.evaluate(() => {
+    const e = window.__engine;
+    return { current: e.graphics.current, passes: e.camera.camera.framePasses?.length || 0 };
+  });
+
+test('the picture can be rich or simple, and the choice is remembered', async ({ page }) => {
+  const errors = await openEditor(page);
+  expect(await picture(page)).toEqual({ current: 'rich', passes: 1 });
+
+  await page.getByRole('tab', { name: /World/ }).click();
+  await page.getByRole('button', { name: /Simple/ }).click();
+  expect(await picture(page)).toEqual({ current: 'simple', passes: 0 });
+  await wait(page, 300);
+
+  await page.reload();
+  await page.waitForFunction(() => window.__engine?.app);
+  expect(await picture(page)).toEqual({ current: 'simple', passes: 0 });
+  await page.getByRole('tab', { name: /World/ }).click();
+  await expect(page.getByRole('button', { name: /Simple/ })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: /Rich/ }).click();
+  expect(await picture(page)).toEqual({ current: 'rich', passes: 1 });
+  expect(errors).toEqual([]);
+});
+
+test('in VR the picture is simple, and rich again afterwards', async ({ page }) => {
+  const errors = await openEditor(page);
+  expect((await picture(page)).current).toBe('rich');
+  await page.evaluate(() => window.__engine.handleXRStart());
+  expect(await picture(page)).toEqual({ current: 'simple', passes: 0 });
+  await wait(page, 300);
+  await page.evaluate(() => window.__engine.handleXREnd());
+  expect(await picture(page)).toEqual({ current: 'rich', passes: 1 });
+  await wait(page, 300);
+  expect(errors).toEqual([]);
+});
+
+test('the VR viewer opens a published world', async ({ page, request }) => {
+  const scene = JSON.parse(await (await import('node:fs/promises')).readFile('shared/scene/starters/snow-day.world.json', 'utf8'));
+  const res = await request.post('/api/scenes', { data: scene });
+  expect(res.status()).toBe(201);
+  const { viewPath } = await res.json();
+
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error' && !msg.location().url.endsWith('/favicon.ico')) errors.push(msg.text());
+  });
+  await page.goto(viewPath);
+  await expect(page.getByText('Snow day')).toBeVisible();
+  await wait(page, 1500);
+  expect(errors).toEqual([]);
+});
+
+// ---- Characters learn to move by themselves ----
+
+test('a character added to the world learns to move by itself', async ({ page }) => {
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  const tall = await heightOf(page, man);
+  await page.evaluate((id) => window.__engine.setActivePlayer(id), man);
+
+  await movesBy(page, man);
+  expect(await page.evaluate((id) => window.__engine.entities.get(id).name, man)).toBe('Man');
+  expect(await heightOf(page, man)).toBeCloseTo(tall, 1);
+  expect(await page.evaluate(() => window.__engine.activePlayerId)).toBe(man);
+  // Adding him is one step; learning to move isn't another.
+  await wait(page, 600);
+  expect(await page.evaluate(() => window.__engine.history.undo.length)).toBe(1);
+  await page.evaluate(() => window.__engine.clearActivePlayer());
+  await page.keyboard.press('Control+z');
+  await undoSteps(page, 0);
+  expect(await page.evaluate(() => window.__engine.listEntities())).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test('the same character is only rigged once, and the Guide can still talk', async ({ page }) => {
+  const errors = await openEditor(page);
+  const first = await addFromLibrary(page, 'Man');
+  const guide = await addFromLibrary(page, 'Guide'); // the same model file as the Man
+  const [a, b] = await Promise.all([movesBy(page, first), movesBy(page, guide)]);
+  expect(b).toBe(a);
+  expect(await page.evaluate((id) => window.__engine.entities.get(id).interactable?.label, guide)).toBe('Talk to the guide');
+  expect(errors).toEqual([]);
+});
+
+test('a car is not turned into a character', async ({ page }) => {
+  const errors = await openEditor(page);
+  const car = await addFromLibrary(page, 'Car');
+  await wait(page, 3000);
+  expect(await page.evaluate((id) => {
+    const r = window.__engine.entities.get(id);
+    return { moves: !!r.animation, source: r.assetRef.source };
+  }, car)).toEqual({ moves: false, source: 'builtin' });
   expect(errors).toEqual([]);
 });

@@ -77,7 +77,8 @@ function nameFrom(prompt, mode) {
 /**
  * Starts a job and returns it immediately.
  * @param {object} provider - see providers/*.js
- * @param {{ mode: 'text'|'image', prompt: string, image?: {buffer, mimeType}, sessionId: string }} input
+ * @param {{ mode: 'text'|'image'|'rig', prompt: string, image?: {buffer, mimeType}, sessionId: string, meta?: object }} input
+ *   `meta` is saved with the finished model (e.g. what a rigged model was made from).
  */
 export function startJob(provider, input) {
   const job = {
@@ -137,7 +138,8 @@ async function run(provider, job, input) {
         prompt: input.prompt || null,
         mode: input.mode,
         provider: provider.id,
-        providerTaskId: result.taskId || null
+        providerTaskId: result.taskId || null,
+        ...(input.meta || {})
       },
       // A preview reported earlier is already on disk; keep the first one.
       job.preview ? null : result.preview

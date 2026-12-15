@@ -33,6 +33,7 @@ import { fileURLToPath } from 'node:url';
 import { listModels, readModelMeta, isAssetId, GENERATED_DIR } from '../generate/storage.js';
 import { UPLOADS_DIR, isUploadId } from '../library/storage.js';
 import { getAssetById } from '../../apps/web/src/assets/AssetLibrary.js';
+import crypto from 'node:crypto';
 import { autoRig, RigError } from '../generate/autoRig.js';
 import { GenerationError } from '../generate/errors.js';
 
@@ -171,16 +172,66 @@ router.post('/', (req, res) => {
   res.status(202).json({ job: publicJob(job), limits: limitsSummary(sessionId) });
 });
 
+// The editor asks for every character added to a world to be rigged, so
+// the same model is rigged once: a finished rig is found again by the
+// model file's contents (the Man and the Guide share one file), a rig still
+// being made is shared, and a model that can't be rigged is remembered.
+const rigging = new Map(); // file hash -> job id
+const unriggable = new Map(); // file hash -> message for a child
+
+async function findRigged(hash) {
+  const models = await listModels();
+  const found = models.find((m) => m.mode === 'rig' && m.rigOf?.hash === hash);
+  if (!found) return null;
+  try {
+    await fs.access(path.join(GENERATED_DIR, `${found.id}.glb`));
+    return found;
+  } catch {
+    return null;
+  }
+}
+
 router.post('/rig', async (req, res, next) => {
   try {
     const ref = req.body?.asset || { source: 'generated', id: String(req.body?.assetId || '') };
     const model = await findModelFile(ref);
     if (model.error) return res.status(400).json({ error: model.error });
     const name = String(req.body?.name || model.name || 'My model').slice(0, 40);
+    const hash = crypto.createHash('sha256').update(model.glb).digest('hex');
+
+    if (unriggable.has(hash)) return res.status(400).json({ error: unriggable.get(hash) });
+    const done = await findRigged(hash);
+    if (done) {
+      return res.json({
+        job: { id: null, status: 'done', stage: 'Ready', progress: 100, mode: 'rig', name: done.name, assetId: done.id },
+        limits: limitsSummary(sessionOf(req))
+      });
+    }
+    const running = rigging.has(hash) && getJob(rigging.get(hash));
+    if (running && running.status !== 'failed') {
+      return res.status(202).json({ job: publicJob(running), limits: limitsSummary(sessionOf(req)) });
+    }
 
     // Free and local, so it doesn't use up the AI maker's turns.
-    const rigJob = { ...autoRigger, run: (_input, report, signal) => autoRigger.run(model, report, signal) };
-    const job = startJob(rigJob, { mode: 'rig', prompt: `${name} (moving)`, sessionId: null });
+    const rigJob = {
+      ...autoRigger,
+      run: async (_input, report, signal) => {
+        try {
+          return await autoRigger.run(model, report, signal);
+        } catch (err) {
+          if (err.childMessage) unriggable.set(hash, err.childMessage);
+          rigging.delete(hash);
+          throw err;
+        }
+      }
+    };
+    const job = startJob(rigJob, {
+      mode: 'rig',
+      prompt: `${name} (moving)`,
+      sessionId: null,
+      meta: { rigOf: { source: ref.source, id: String(ref.id), hash } }
+    });
+    rigging.set(hash, job.id);
     res.status(202).json({ job: publicJob(job), limits: limitsSummary(sessionOf(req)) });
   } catch (err) {
     next(err);
