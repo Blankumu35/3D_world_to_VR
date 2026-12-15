@@ -727,3 +727,49 @@ test('the Super Human from the library learns to walk', async ({ page }) => {
   expect(tall).toBeLessThan(1.8);
   expect(errors).toEqual([]);
 });
+
+test('a long Things list scrolls in its own box, so the panel does not stretch', async ({ page }) => {
+  const errors = await openEditor(page);
+  await page.evaluate(async () => {
+    const e = window.__engine;
+    for (let i = 0; i < 14; i++) {
+      await e.loadGlbAsset(`fox_${i}`, '/assets/objects/fox.glb', [i * 2 - 14, 0, -6], { name: `Fox ${i + 1}`, autoSelect: false });
+    }
+    e.selectEntity(null);
+  });
+  await page.getByRole('tab', { name: /Things/ }).click();
+  const list = page.getByTestId('things-list');
+  await expect(list).toContainText('Fox 14');
+  const box = await list.evaluate((el) => ({ scroll: el.scrollHeight, client: el.clientHeight }));
+  expect(box.client).toBeLessThanOrEqual(300);
+  expect(box.scroll).toBeGreaterThan(box.client); // it scrolls
+  // The tips under the list are still on screen without scrolling the panel.
+  await expect(page.getByText('Scroll to zoom')).toBeInViewport();
+  // The library's cards have their own box too.
+  const cards = await page.getByTestId('library-cards').evaluate((el) => getComputedStyle(el).overflowY);
+  expect(cards).toBe('auto');
+  expect(errors).toEqual([]);
+});
+
+test('in Eyes view you look out of the character, not at the inside of its head', async ({ page }) => {
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  await movesBy(page, man);
+  const drawn = () =>
+    page.evaluate((id) => window.__engine.entities.get(id).entity.findComponents('render').some((r) => r.meshInstances.some((mi) => mi.visible)), man);
+  await page.getByRole('tab', { name: /Player/ }).click();
+  await page.locator('select').last().selectOption(man);
+  await page.getByRole('button', { name: 'Eyes' }).click();
+  await wait(page, 200);
+  expect(await drawn()).toBe(false);
+  // Back again in the other views, and when you stop being it.
+  await page.getByRole('button', { name: 'Behind' }).click();
+  await wait(page, 200);
+  expect(await drawn()).toBe(true);
+  await page.getByRole('button', { name: 'Eyes' }).click();
+  await wait(page, 200);
+  await page.getByRole('button', { name: /Stop being/ }).click();
+  await wait(page, 200);
+  expect(await drawn()).toBe(true);
+  expect(errors).toEqual([]);
+});

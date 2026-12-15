@@ -526,6 +526,7 @@ export class AppManager {
       this.birds?.update(dt);
       this.ambience?.update(dt, this.playerSounds());
       this.updateAtmosphere(dt);
+      this.updateOwnModel();
       this.followDrag();
       this.placePreview();
       this.drawSelectionOutline();
@@ -586,7 +587,9 @@ export class AppManager {
       }
 
       if (this.playerView === 'first-person') {
-        // Eye near the top of the object, looking out through it.
+        // Eye near the top of the object, looking out through it. The
+        // player's own model isn't drawn in this view (updateOwnModel),
+        // else the eye would be inside its head.
         const eyeY = base + height * 0.9;
         this.camera.setPosition(cx, eyeY, cz);
         this.camera.lookAt(cx - dir.x, eyeY - dir.y, cz - dir.z);
@@ -2092,6 +2095,8 @@ export class AppManager {
 
   drawSelectionOutline() {
     if (!this.selectedId || !this.app) return;
+    // You are it, looking out of its eyes: no box round your own head.
+    if (this.playerView === 'first-person' && this.selectedId === this.activePlayerId) return;
     const record = this.entities.get(this.selectedId);
     if (!record || !record.entity.enabled) return; // hidden: a driver inside a car
 
@@ -2168,6 +2173,22 @@ export class AppManager {
       });
     });
     return y;
+  }
+
+  /**
+   * Once a frame: in Eyes (first-person) view the player's own model isn't
+   * drawn, so the camera looks out of it instead of at the inside of its
+   * face. It comes back as soon as the view, the player or VR changes.
+   */
+  updateOwnModel() {
+    const id = this.playerView === 'first-person' && !this.inVR ? this.activePlayerId : null;
+    const record = id && this.entities.get(id);
+    const entity = record?.entity.enabled ? record.entity : null;
+    if ((this.hiddenModel?.entity || null) === entity) return;
+    if (this.hiddenModel) this.hiddenModel.instances.forEach((mi) => (mi.visible = true));
+    const instances = entity ? entity.findComponents('render').flatMap((r) => r.meshInstances) : [];
+    instances.forEach((mi) => (mi.visible = false));
+    this.hiddenModel = entity ? { entity, instances } : null;
   }
 
   /** Once a frame while dragging a thing: move it onto the surface under the cursor. */

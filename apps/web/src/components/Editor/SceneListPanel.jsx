@@ -41,12 +41,15 @@ export function SceneListPanel({ items, onSelect, onFocus }) {
       <div style={firstSectionStyle}>
         <p style={{ ...hintStyle, marginTop: 0 }}>Click something to change it.</p>
       </div>
-      {places.length > 0 && (
-        <Group label={`Places (${places.length})`} items={places} onSelect={onSelect} onFocus={onFocus} first />
-      )}
-      {objects.length > 0 && (
-        <Group label={`Objects (${objects.length})`} items={objects} onSelect={onSelect} onFocus={onFocus} first={!places.length} />
-      )}
+      {/* The list scrolls in its own box, so a big world doesn't stretch the panel. */}
+      <div style={listScrollStyle} data-testid="things-list">
+        {places.length > 0 && (
+          <Group label={`Places (${places.length})`} items={places} onSelect={onSelect} onFocus={onFocus} first />
+        )}
+        {objects.length > 0 && (
+          <Group label={`Objects (${objects.length})`} items={objects} onSelect={onSelect} onFocus={onFocus} first={!places.length} />
+        )}
+      </div>
       <div style={{ ...sectionStyle, paddingBottom: 0 }}>
         <Tips />
       </div>
@@ -88,13 +91,16 @@ function Tips() {
   return (
     <ul style={tipListStyle}>
       <li><strong>Click</strong> an object in the world to pick it</li>
-      <li><strong>Drag</strong> an object to move it</li>
-      <li><strong>Right-drag</strong> an object to turn it</li>
+      <li><strong>Drag</strong> an object to move it, even onto a table or another object</li>
+      <li>Drag the <strong>blue ring</strong> round a picked object to turn it, the <strong>orange block</strong> to resize it</li>
       <li><strong>Drag</strong> empty space to look around</li>
       <li><strong>Scroll</strong> to zoom (Shift for faster)</li>
     </ul>
   );
 }
+
+// About six rows; more scroll inside the box.
+const listScrollStyle = { maxHeight: '300px', overflowY: 'auto', overscrollBehavior: 'contain', marginRight: '-6px', paddingRight: '6px' };
 
 const listStyle = { listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 4 };
 

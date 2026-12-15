@@ -241,17 +241,21 @@ export function AssetLibraryPanel({ onAddAsset, isImporting, libraryVersion = 0 
 
       <p style={hintStyle}>Drag a card onto the scene, or click to add it.</p>
 
-      {/* ---- Built-in cards ---- */}
-      <div style={gridStyle}>{builtIn.map(renderCard)}</div>
+      {/* ---- The cards scroll in their own box, so a long My things list
+           doesn't push the upload form down out of sight ---- */}
+      <div style={cardScrollStyle} data-testid="library-cards">
+        {/* ---- Built-in cards ---- */}
+        <div style={gridStyle}>{builtIn.map(renderCard)}</div>
 
-      {/* ---- My things: models the user kept ---- */}
-      {(keptHere.length > 0 || libraryNote) && (
-        <div style={keptSectionStyle}>
-          <p style={sectionLabelStyle}>⭐ My things</p>
-          {libraryNote && <p style={hintStyle}>{libraryNote}</p>}
-          {keptHere.length > 0 && <div style={gridStyle}>{keptHere.map(renderCard)}</div>}
-        </div>
-      )}
+        {/* ---- My things: models the user kept ---- */}
+        {(keptHere.length > 0 || libraryNote) && (
+          <div style={keptSectionStyle}>
+            <p style={sectionLabelStyle}>⭐ My things</p>
+            {libraryNote && <p style={hintStyle}>{libraryNote}</p>}
+            {keptHere.length > 0 && <div style={gridStyle}>{keptHere.map(renderCard)}</div>}
+          </div>
+        )}
+      </div>
 
       {/* ---- Upload your own ---- */}
       <div style={uploadSectionStyle}>
@@ -334,6 +338,15 @@ const gridStyle = {
   gridTemplateColumns: 'repeat(3, 1fr)',
   gap: '8px',
   marginBottom: '14px',
+};
+
+// About three rows of cards; more scroll inside the box.
+const cardScrollStyle = {
+  maxHeight: '250px',
+  overflowY: 'auto',
+  overscrollBehavior: 'contain',
+  margin: '0 -6px 12px 0',
+  paddingRight: '6px'
 };
 
 const cardStyle = {
