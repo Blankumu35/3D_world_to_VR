@@ -37,6 +37,7 @@ export function TransformPanel({
   onDropToGround,
   onFocus,
   onDelete,
+  onDuplicate,
   onSaveToLibrary,
   onMakeItMove,
   onSetVehicle,
@@ -233,7 +234,12 @@ export function TransformPanel({
         </div>
       )}
 
-      <div style={{ ...sectionStyle, paddingBottom: 0 }}>
+      <div style={{ ...sectionStyle, paddingBottom: 0, display: 'flex', flexDirection: 'column', gap: '8px' }}>
+        {onDuplicate && (
+          <button style={duplicateButtonStyle} onClick={onDuplicate} title="Duplicate (Ctrl+D)">
+            ⧉ Duplicate
+          </button>
+        )}
         <button style={dangerButtonStyle} onClick={onDelete}>
           🗑️ Remove object
         </button>
@@ -549,3 +555,5 @@ function metres(m) {
 
 // Models the server holds a copy of, so it can send them off to be rigged.
 const RIGGABLE_SOURCES = new Set(['generated', 'builtin', 'upload']);
+
+const duplicateButtonStyle = { ...chipStyle, width: '100%', minHeight: '40px' };

@@ -144,6 +144,8 @@ export function App() {
   // Birds and nature sounds ({ birds, sounds, volume }), mirrored from the engine.
   const [ambience, setAmbienceState] = useState(null);
   const [weather, setWeatherState] = useState('clear');
+  // Undo/redo: { canUndo, canRedo, busy }, from the engine's history.
+  const [history, setHistory] = useState({ canUndo: false, canRedo: false, busy: false });
   // The current player's (or driven vehicle's) top speed and pick-up, and
   // how fast it's going right now ({ speed, boost }).
   const [playerMovement, setPlayerMovement] = useState(null);
@@ -163,6 +165,8 @@ export function App() {
     engineInstance.setPartPickHandler(setPartPick);
     setAmbienceState(engineInstance.getAmbience());
     setWeatherState(engineInstance.getWeather());
+    engineInstance.setAssetResolver(resolveAssetUrl);
+    engineInstance.setHistoryChangeHandler(setHistory);
     engineInstance.setSpeedChangeHandler(setSpeedInfo);
     engineInstance.setDrivingChangeHandler((d) => {
       setDriving(d);
@@ -514,6 +518,54 @@ export function App() {
 
   const handleRename = withSelection((engine, id, name) => engine.renameEntity(id, name));
 
+  // A copy next to it, selected (see AppManager.duplicateEntity).
+  const handleDuplicate = withSelection(async (engine, id) => {
+    try {
+      await engine.duplicateEntity(id);
+    } catch (err) {
+      console.error('Could not duplicate:', err);
+      alert('Could not make a copy of that.');
+    }
+  });
+
+  // ---- Undo and redo (see AppManager's "Undo, redo and duplicate") ----
+  // The engine records every change itself; this only asks it to step back
+  // or forward, then brings the panels back in line with the world.
+  const stepHistory = async (direction) => {
+    const engine = engineRef.current;
+    if (!engine || busyRef.current) return;
+    const { ok, warnings } = await engine[direction]();
+    if (!ok) return;
+    setLighting({ ...engine.environmentState.lighting });
+    setAmbienceState(engine.getAmbience());
+    setWeatherState(engine.getWeather());
+    setSkyType(engine.environmentState.sky.type);
+    if (warnings.length) showInteractionMessage(warnings.join(' '));
+  };
+  const handleUndo = () => stepHistory('undo');
+  const handleRedo = () => stepHistory('redo');
+
+  // Ctrl+Z undo, Ctrl+Shift+Z or Ctrl+Y redo, Ctrl+D duplicate (Cmd on a
+  // Mac). Not while typing, where Ctrl+Z belongs to the text box.
+  const shortcutsRef = useRef({});
+  shortcutsRef.current = { handleUndo, handleRedo, handleDuplicate, selection };
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const t = e.target;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      const key = e.key.toLowerCase();
+      const { handleUndo, handleRedo, handleDuplicate, selection } = shortcutsRef.current;
+      if (key === 'z' && !e.shiftKey) handleUndo();
+      else if (key === 'y' || (key === 'z' && e.shiftKey)) handleRedo();
+      else if (key === 'd' && selection) handleDuplicate();
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   // ---- "Things" list (see components/Editor/SceneListPanel) ----
 
   // Selecting opens the edit controls in the same tab (via onSelectionChange).
@@ -795,6 +847,10 @@ export function App() {
           isBusy={isImporting || !!restoreOffer}
           guideOpen={guideOpen}
           onToggleGuide={() => setGuideOpen((o) => !o)}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          canUndo={history.canUndo && !history.busy && !isImporting}
+          canRedo={history.canRedo && !history.busy && !isImporting}
         />
       </header>
       <aside style={{ ...columnStyle, gridArea: 'left', borderRight: '1px solid #E2E8F0' }}>
@@ -884,6 +940,7 @@ export function App() {
                 onDropToGround={handleDropToGround}
                 onFocus={handleFocus}
                 onDelete={handleDelete}
+                onDuplicate={selection.type === 'environment' || selection.isPart ? null : handleDuplicate}
                 onSaveToLibrary={selection.isPart ? null : handleSaveToLibrary}
                 onMakeItMove={handleMakeItMove}
                 onSetVehicle={handleSetVehicle}

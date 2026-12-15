@@ -13,7 +13,7 @@ import { Ambience } from './ambience.js';
 import { Birds } from './birds.js';
 import { Weather, WEATHER_TYPES } from './weather.js';
 import { Otherworld } from './otherworld.js';
-import { raycastEnvironment, selectPart, buildPartEntity, removeFromEnvironment, PART_REACH } from './environmentParts.js';
+import { raycastEnvironment, selectPart, buildPartEntity, removeFromEnvironment, putBackInEnvironment, PART_REACH } from './environmentParts.js';
 import { validateScene } from '../../../../shared/scene/validateScene.js';
 import { migrateScene, CURRENT_SCENE_VERSION } from '../../../../shared/scene/migrate.js';
 
@@ -47,6 +47,11 @@ function hexToRgb(hex) {
   return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
 }
 const round4 = (n) => Math.round(n * 10000) / 10000;
+
+// How many changes undo can go back.
+const HISTORY_LIMIT = 50;
+// How often (seconds) the editor checks whether something has changed.
+const HISTORY_CHECK_EVERY = 0.4;
 
 // Lighting a new world starts with: midday sun, shadows on.
 const DEFAULT_LIGHTING = { timeOfDay: 12, shadows: true };
@@ -514,6 +519,7 @@ export class AppManager {
       this.drawSelectionOutline();
       this.drawPartPick();
       this.updateInteractionPrompt();
+      this.checkHistory(dt);
       // Keeps the skybox "infinitely far away" by re-centring it on the
       // camera every frame instead of letting the camera move away from it.
       if (this.skybox) this.skybox.setPosition(this.camera.getPosition());
@@ -522,6 +528,7 @@ export class AppManager {
     this.app.on('update', this.updateHandler);
 
     this.applyLighting();
+    this.resetHistory();
     this.app.start();
     this.resizeHandler();
   }
@@ -2794,7 +2801,9 @@ export class AppManager {
       animation: null,
       vehicle: null,
       interactable: null,
-      part: { of: envId, mesh: seed.mesh, triangle: seed.triangle, reach, flip: false }
+      part: { of: envId, mesh: seed.mesh, triangle: seed.triangle, reach, flip: false },
+      // Which pieces of the environment it took, so undo can put them back.
+      partMembers: selection.members
     });
     if (flip) this.setPartFlip(assetId, true);
     this.emitEntitiesChange();
@@ -3069,7 +3078,12 @@ export class AppManager {
       // with no grid snapping, re-scaling, dropping or overlap nudging.
       exact = false
     } = options;
-    return new Promise((resolve, reject) => {
+    // Undo history waits while models are loading, and a moment after, so
+    // whatever the caller does next (turn it into a vehicle, ...) counts
+    // as part of adding it.
+    this.pendingLoads = (this.pendingLoads || 0) + 1;
+    const done = () => setTimeout(() => (this.pendingLoads -= 1), 0);
+    const loading = new Promise((resolve, reject) => {
       if (!this.app) return reject(new Error('PlayCanvas application not ready'));
 
       let fileUrl = source;
@@ -3159,6 +3173,8 @@ export class AppManager {
         resolve(entity);
       });
     });
+    loading.then(done, done);
+    return loading;
   }
 
   /**
@@ -3656,6 +3672,387 @@ export class AppManager {
     this.activePrompt = null;
     this.activePromptKey = null;
     this.onInteractionPromptChange?.(null);
+    this.resetHistory();
+  }
+
+  // ------------------------------------------------------------------
+  // Undo, redo and duplicate
+  //
+  // The editor keeps snapshots of the world: what's in it (where, how
+  // big, turned how, and its settings) and its sky, ground, light,
+  // sound and weather. checkHistory looks for a change a few times a
+  // second, and records one once it has settled: not in the middle of a
+  // drag, nor while a model is loading. Undo and redo then change only
+  // what differs between the world now and the snapshot, so a moved
+  // car just moves back rather than the whole world reloading.
+  //
+  // Where the player, a driven vehicle or a wanderer is doesn't count as a
+  // change (walking about isn't editing); everything else done while
+  // playing does.
+  // ------------------------------------------------------------------
+
+  /** App passes in how to turn a saved { source, id } into a model URL (services/publish.js). */
+  setAssetResolver(fn) {
+    this.resolveAssetUrl = fn;
+  }
+
+  /** fn({ canUndo, canRedo, busy }) whenever any of them changes. */
+  setHistoryChangeHandler(fn) {
+    this.onHistoryChange = fn;
+    this.emitHistory();
+  }
+
+  emitHistory() {
+    const h = this.history;
+    this.onHistoryChange?.({
+      canUndo: !!h?.undo.length,
+      canRedo: !!h?.redo.length,
+      busy: !!h?.busy
+    });
+  }
+
+  /** Forget all undo steps; what's here now is the starting point. */
+  resetHistory() {
+    if (this.history?.busy) return;
+    this.history = { undo: [], redo: [], current: this.historySnapshot(), busy: false };
+    this.historyTimer = 0;
+    this.emitHistory();
+  }
+
+  /** Things whose position isn't part of the history: the player, the vehicle being driven and its driver, wanderers. */
+  movingIds() {
+    const ids = new Set();
+    if (this.activePlayerId) ids.add(this.activePlayerId);
+    if (this.driving) {
+      ids.add(this.driving.vehicleId);
+      ids.add(this.driving.driverId);
+    }
+    this.entities.forEach((record, id) => {
+      if (record.wander) ids.add(id);
+    });
+    return ids;
+  }
+
+  historySnapshot() {
+    const entities = [];
+    const extras = new Map(); // what can't go in JSON: a model from this computer, a part's pieces
+    this.entities.forEach((record, id) => {
+      const p = record.entity.getPosition();
+      const interactable = record.interactable;
+      entities.push({
+        id,
+        name: record.name || id,
+        type: record.type === 'environment' ? 'environment' : 'object',
+        assetRef: record.assetRef ? { ...record.assetRef } : null,
+        position: [round4(p.x), round4(p.y), round4(p.z)],
+        rotation: record.rotation.map(round4),
+        baseScale: record.baseScale,
+        scaleLevel: round4(record.scaleLevel),
+        vehicle: record.vehicle || null,
+        part: record.part ? { ...record.part } : null,
+        wander: !!record.wander,
+        movement: record.movement ? { ...record.movement } : null,
+        interaction: interactable ? { label: interactable.label, action: interactable.action ? { ...interactable.action } : null } : null
+      });
+      extras.set(id, { localSource: record.localSource || null, partMembers: record.partMembers || null });
+    });
+    const env = this.environmentState;
+    const environment = JSON.parse(JSON.stringify({
+      sky: env.sky,
+      ground: env.ground,
+      lighting: env.lighting,
+      ambience: env.ambience,
+      weather: env.weather
+    }));
+    const state = { entities, environment };
+    return { state, extras, key: this.historyKey(state) };
+  }
+
+  /** A string that's the same for two snapshots exactly when nothing that counts has changed. */
+  historyKey(state, moving = this.movingIds()) {
+    return JSON.stringify({
+      environment: state.environment,
+      entities: state.entities.map((e) => (moving.has(e.id) ? { ...e, position: null, rotation: null } : e))
+    });
+  }
+
+  checkHistory(dt) {
+    this.historyTimer = (this.historyTimer || 0) + dt;
+    if (this.historyTimer < HISTORY_CHECK_EVERY) return;
+    this.historyTimer = 0;
+    this.recordHistory();
+  }
+
+  /** Records the world as an undo step if it has changed and settled. Returns true if it did. */
+  recordHistory() {
+    const h = this.history;
+    if (!h || h.busy || this.readOnly || this.pendingLoads > 0 || this.pointer?.down || this.partPick) return false;
+    const now = this.historySnapshot();
+    // Something that just stopped moving (the player, when playing ends)
+    // counts from where it stopped, not from where it was last recorded.
+    const moving = this.movingIds();
+    (h.moving || new Set()).forEach((id) => {
+      if (moving.has(id)) return;
+      const then = h.current.state.entities.find((e) => e.id === id);
+      const here = now.state.entities.find((e) => e.id === id);
+      if (then && here) Object.assign(then, { position: here.position, rotation: here.rotation });
+    });
+    h.moving = moving;
+    if (now.key === this.historyKey(h.current.state, moving)) {
+      // Nothing that counts has changed, but keep where moving things are
+      // now, so stopping playing doesn't look like a change.
+      h.current = now;
+      return false;
+    }
+    h.undo.push(h.current);
+    if (h.undo.length > HISTORY_LIMIT) h.undo.shift();
+    h.redo = [];
+    h.current = now;
+    this.emitHistory();
+    return true;
+  }
+
+  canUndo() {
+    return !!this.history?.undo.length;
+  }
+
+  canRedo() {
+    return !!this.history?.redo.length;
+  }
+
+  /** Back one change. Resolves to { ok, warnings }. */
+  undo() {
+    return this.stepHistory('undo');
+  }
+
+  /** Forward again, after undo. */
+  redo() {
+    return this.stepHistory('redo');
+  }
+
+  async stepHistory(direction) {
+    const h = this.history;
+    if (!h || h.busy) return { ok: false, warnings: [] };
+    // A change made a moment ago might not be recorded yet.
+    this.recordHistory();
+    const from = direction === 'undo' ? h.undo : h.redo;
+    const to = direction === 'undo' ? h.redo : h.undo;
+    if (!from.length) return { ok: false, warnings: [] };
+    const target = from.pop();
+    to.push(h.current);
+    h.busy = true;
+    this.emitHistory();
+    let warnings = [];
+    try {
+      warnings = await this.restoreSnapshot(target);
+    } finally {
+      h.busy = false;
+      h.current = this.historySnapshot();
+      this.emitHistory();
+    }
+    return { ok: true, warnings };
+  }
+
+  /** Changes the world to match a snapshot, touching only what differs. Resolves to a list of warnings. */
+  async restoreSnapshot({ state, extras }) {
+    const warnings = [];
+    const want = new Map(state.entities.map((e) => [e.id, e]));
+    const sameModel = (record, e) =>
+      (record.type === 'environment' ? 'environment' : 'object') === e.type &&
+      JSON.stringify(record.assetRef || null) === JSON.stringify(e.assetRef) &&
+      (record.localSource || null) === (extras.get(e.id)?.localSource || null) &&
+      JSON.stringify(record.part ? { ...record.part, flip: 0 } : null) === JSON.stringify(e.part ? { ...e.part, flip: 0 } : null);
+
+    // Environments that will be loaded again come back whole, so whatever
+    // was taken out of them has to be taken out again too.
+    const reloading = new Set(
+      state.entities
+        .filter((e) => e.type === 'environment' && !(this.entities.has(e.id) && sameModel(this.entities.get(e.id), e)))
+        .map((e) => e.id)
+    );
+
+    // 1. Take away what isn't in the snapshot (or is a different model now).
+    // Taken-out parts go back into their environment.
+    for (const [id, record] of Array.from(this.entities)) {
+      const e = want.get(id);
+      const keep = e && sameModel(record, e) && !(record.part && reloading.has(record.part.of));
+      if (keep) continue;
+      const env = record.part && this.entities.get(record.part.of);
+      const members = record.partMembers;
+      this.removeEntity(id);
+      if (env && members && !reloading.has(record.part.of)) {
+        putBackInEnvironment(this.app, env.entity, members);
+        env.collision = null;
+      }
+    }
+
+    // 2. Sky, ground, light, sound and weather.
+    await this.restoreEnvironment(state.environment, warnings);
+
+    // 3. Bring back what's missing: models first (all at once), then parts
+    // in the order they were taken.
+    const missing = state.entities.filter((e) => !this.entities.has(e.id));
+    await Promise.all(
+      missing.filter((e) => !e.part).map(async (e) => {
+        const url = extras.get(e.id)?.localSource || this.resolveAssetUrl?.(e.assetRef);
+        if (!url) {
+          warnings.push(`"${e.name}" couldn't be brought back.`);
+          return;
+        }
+        try {
+          await this.loadGlbAsset(e.id, url, e.position, {
+            name: e.name,
+            type: e.type,
+            assetRef: e.assetRef,
+            autoSelect: false,
+            exact: true
+          });
+          this.entities.get(e.id).baseScale = e.baseScale;
+        } catch {
+          warnings.push(`"${e.name}" couldn't be brought back.`);
+        }
+      })
+    );
+    missing.filter((e) => e.part).forEach((e) => {
+      const env = this.entities.get(e.part.of);
+      const members = extras.get(e.id)?.partMembers;
+      if (!env) return;
+      // If it was removed rather than put back, its pieces are still out.
+      if (members && !reloading.has(e.part.of)) putBackInEnvironment(this.app, env.entity, members);
+      const { mesh, triangle } = e.part;
+      if (!this.takeOutPart(e.part.of, { mesh, triangle }, e.part.reach, { id: e.id, name: e.name, flip: e.part.flip })) {
+        warnings.push(`"${e.name}" couldn't be taken out of its place again.`);
+      }
+    });
+
+    // 4. Put everything where it was, with the settings it had.
+    const moving = this.movingIds();
+    state.entities.forEach((e) => {
+      const record = this.entities.get(e.id);
+      if (!record) return;
+      record.name = e.name;
+      if (!moving.has(e.id)) {
+        record.baseScale = e.baseScale;
+        record.entity.setPosition(...e.position);
+        this.setEntityRotation(e.id, e.rotation);
+        this.setEntityScaleLevel(e.id, e.scaleLevel);
+      }
+      if (record.type !== 'environment') {
+        if ((record.vehicle || null) !== e.vehicle) this.setVehicle(e.id, e.vehicle);
+        if (!!record.wander !== e.wander) this.setWander(e.id, e.wander);
+        if (e.movement) this.setMovement(e.id, e.movement);
+        else record.movement = null;
+      }
+      const interaction = record.interactable ? { label: record.interactable.label, action: record.interactable.action ? { ...record.interactable.action } : null } : null;
+      if (JSON.stringify(interaction) !== JSON.stringify(e.interaction)) {
+        if (e.interaction) this.setInteractable(e.id, e.interaction);
+        else this.clearInteractable(e.id);
+      }
+      if (record.part && !!record.part.flip !== !!e.part?.flip) this.setPartFlip(e.id, !!e.part.flip);
+      record.collision = record.type === 'environment' ? record.collision : null;
+    });
+
+    // Same order as before, so the Things list doesn't shuffle.
+    const ordered = new Map();
+    state.entities.forEach((e) => {
+      if (this.entities.has(e.id)) ordered.set(e.id, this.entities.get(e.id));
+    });
+    this.entities.forEach((record, id) => {
+      if (!ordered.has(id)) ordered.set(id, record);
+    });
+    this.entities = ordered;
+
+    if (this.selectedId && !this.entities.has(this.selectedId)) this.selectEntity(null);
+    else if (this.selectedId) this.emitTransform(this.selectedId);
+    this.emitEntitiesChange();
+    return warnings;
+  }
+
+  async restoreEnvironment(target, warnings) {
+    const now = this.environmentState;
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    if (!same(now.sky, target.sky)) {
+      const sky = target.sky;
+      if (sky.type === 'dynamic') this.setDynamicSky();
+      else if (sky.type === 'none') this.clearSkybox();
+      else if (sky.type === 'gradient') this.setSkyboxGradient(sky.top, sky.bottom);
+      else if (sky.type === 'image' && sky.asset) {
+        const url = this.resolveAssetUrl?.(sky.asset);
+        if (url) {
+          await this.setSkyboxImage(url, { flipV: !!sky.flipV, assetRef: sky.asset }).catch(() =>
+            warnings.push('The sky picture could not be brought back.')
+          );
+        }
+      } else {
+        // A picture from this computer that wasn't kept: it can't be loaded again.
+        warnings.push('The sky picture from your computer can\'t be brought back; add it again.');
+      }
+    }
+    if (!same(now.ground, target.ground)) {
+      const ground = target.ground;
+      if (ground.type === 'color') this.setTerrainColor(hexToRgb(ground.color));
+      else if (ground.asset) {
+        const url = this.resolveAssetUrl?.(ground.asset);
+        if (url) {
+          await this.setTerrainTexture(url, ground.tiling, { assetRef: ground.asset }).catch(() =>
+            warnings.push('The ground picture could not be brought back.')
+          );
+        }
+      } else {
+        warnings.push('The ground picture from your computer can\'t be brought back; add it again.');
+      }
+    }
+    if (!same(now.ambience, target.ambience)) {
+      this.environmentState.ambience = { ...target.ambience };
+      this.applyAmbience();
+    }
+    if (!same(now.weather, target.weather)) this.setWeather(target.weather.type);
+    if (!same(now.lighting, target.lighting)) this.environmentState.lighting = { ...target.lighting };
+    this.applyLighting();
+  }
+
+  /**
+   * A copy of a placed object, next to it, with the same size, turn and
+   * settings. Resolves to the copy's id (and selects it), or null for
+   * something that can't be copied: an environment, or a thing taken out
+   * of one (its model is the whole place).
+   */
+  async duplicateEntity(assetId) {
+    const record = this.entities.get(assetId);
+    if (!record || record.type === 'environment' || record.part) return null;
+    const source = record.localSource || this.resolveAssetUrl?.(record.assetRef);
+    if (!source) return null;
+
+    const box = this.getWorldAabb(record.entity);
+    const p = record.entity.getPosition();
+    const step = box ? box.halfExtents.x * 2 + 0.5 : 2;
+    const spot = this.snapToGrid(p.x + step, p.z);
+    const id = `obj_${Date.now()}_${Math.floor(Math.random() * 1e4)}`;
+
+    const names = new Set(Array.from(this.entities.values(), (r) => r.name));
+    const base = (record.name || 'Thing').replace(/ \d+$/, '');
+    let n = 2;
+    while (names.has(`${base} ${n}`)) n += 1;
+
+    await this.loadGlbAsset(id, source, [spot.x, p.y, spot.z], {
+      name: `${base} ${n}`,
+      type: 'object',
+      assetRef: record.assetRef ? { ...record.assetRef } : null,
+      autoSelect: false,
+      exact: true
+    });
+    const copy = this.entities.get(id);
+    copy.baseScale = record.baseScale;
+    this.setEntityRotation(id, record.rotation);
+    this.setEntityScaleLevel(id, record.scaleLevel);
+    if (record.vehicle) this.setVehicle(id, record.vehicle);
+    if (record.movement) this.setMovement(id, record.movement);
+    if (record.wander) this.setWander(id, true);
+    if (record.interactable) this.setInteractable(id, { ...record.interactable });
+    this.resolveObjectOverlap(id);
+    this.emitEntitiesChange();
+    this.selectEntity(id);
+    return id;
   }
 
   /**
@@ -3784,6 +4181,8 @@ export class AppManager {
     }
 
     this.sceneMeta = { title: scene.meta.title, createdAt: scene.meta.createdAt };
+    // A world just opened starts with nothing to undo.
+    this.resetHistory();
     return { warnings };
   }
 

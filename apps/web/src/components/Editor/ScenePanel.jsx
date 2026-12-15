@@ -7,7 +7,8 @@ import React from 'react';
  * WorldsDialog with every saved world. App.jsx does the saving and opening;
  * this component only collects the clicks. `lastSaved` is when this world
  * was last saved; `lastAutosave` the last automatic save to this browser.
- * "View in VR" opens ViewInVRDialog (via onViewInVR).
+ * "View in VR" opens ViewInVRDialog (via onViewInVR). Undo and redo step
+ * through the engine's history (also Ctrl+Z / Ctrl+Y, handled in App).
  */
 export function ScenePanel({
   title,
@@ -20,7 +21,11 @@ export function ScenePanel({
   lastAutosave,
   isBusy,
   guideOpen,
-  onToggleGuide
+  onToggleGuide,
+  onUndo,
+  onRedo,
+  canUndo,
+  canRedo
 }) {
   const time = (d) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -47,6 +52,28 @@ export function ScenePanel({
           Save
         </button>
       </div>
+      {onUndo && (
+        <div style={groupStyle}>
+          <button
+            style={canUndo ? iconButtonStyle : disabledIconStyle}
+            onClick={onUndo}
+            disabled={!canUndo}
+            title="Undo (Ctrl+Z)"
+            aria-label="Undo"
+          >
+            ↶
+          </button>
+          <button
+            style={canRedo ? iconButtonStyle : disabledIconStyle}
+            onClick={onRedo}
+            disabled={!canRedo}
+            title="Redo (Ctrl+Y)"
+            aria-label="Redo"
+          >
+            ↷
+          </button>
+        </div>
+      )}
       {(lastSaved || lastAutosave) && (
         <span style={statusStyle} aria-live="polite">
           {lastSaved ? `Saved ${time(lastSaved)}` : `Autosaved ${time(lastAutosave)}`}
@@ -104,6 +131,10 @@ const buttonStyle = {
   fontSize: 13,
   whiteSpace: 'nowrap'
 };
+
+const iconButtonStyle = { ...buttonStyle, padding: '4px 10px', fontSize: 16, lineHeight: '18px' };
+
+const disabledIconStyle = { ...iconButtonStyle, opacity: 0.35, cursor: 'default' };
 
 const activeButtonStyle = { ...buttonStyle, background: 'rgba(255,255,255,0.2)', color: '#fff' };
 

@@ -179,3 +179,148 @@ test('walking past the edge of the world leads into the other dimension and back
   await page.waitForFunction(() => window.__engine.dimension === 0);
   expect(errors).toEqual([]);
 });
+
+// ---- Undo, redo and duplicate ----
+
+/** Waits until the editor has recorded exactly `n` undo steps. */
+const undoSteps = (page, n) => page.waitForFunction((n) => window.__engine.history?.undo.length === n && !window.__engine.history.busy, n);
+const idle = (page) => page.waitForFunction(() => !window.__engine.history.busy);
+
+test('adding, moving and removing can be undone and redone', async ({ page }) => {
+  const errors = await openEditor(page);
+  const car = await addFromLibrary(page, 'Car');
+  await undoSteps(page, 1);
+  const placed = await positionOf(page, car);
+
+  await page.evaluate((id) => window.__engine.setEntityPosition(id, [4, 0, -3]), car);
+  await undoSteps(page, 2);
+
+  await page.keyboard.press('Control+z'); // the move
+  await undoSteps(page, 1);
+  expect(distance(await positionOf(page, car), placed)).toBeLessThan(0.01);
+
+  await page.keyboard.press('Control+z'); // adding it
+  await undoSteps(page, 0);
+  expect(await page.evaluate(() => window.__engine.listEntities())).toEqual([]);
+
+  await page.keyboard.press('Control+y'); // back again, still a vehicle
+  await undoSteps(page, 1);
+  expect(await page.evaluate((id) => window.__engine.entities.get(id)?.vehicle, car)).toBe('drive');
+  await page.keyboard.press('Control+Shift+z');
+  await undoSteps(page, 2);
+  const [x, , z] = await positionOf(page, car);
+  expect([Math.round(x), Math.round(z)]).toEqual([4, -3]);
+
+  await page.evaluate((id) => window.__engine.removeEntity(id), car);
+  await undoSteps(page, 3);
+  await page.keyboard.press('Control+z');
+  await undoSteps(page, 2);
+  expect(await page.evaluate(() => window.__engine.listEntities())).toEqual([car]);
+  expect(errors).toEqual([]);
+});
+
+test('the Undo and Redo buttons undo a change of weather', async ({ page }) => {
+  const errors = await openEditor(page);
+  const undo = page.getByRole('button', { name: 'Undo' });
+  const redo = page.getByRole('button', { name: 'Redo' });
+  await expect(undo).toBeDisabled();
+
+  await page.evaluate(() => window.__engine.setWeather('rain'));
+  await undoSteps(page, 1);
+  await expect(undo).toBeEnabled();
+  await undo.click();
+  await idle(page);
+  expect(await page.evaluate(() => window.__engine.getWeather())).toBe('clear');
+  await expect(redo).toBeEnabled();
+  await redo.click();
+  await idle(page);
+  expect(await page.evaluate(() => window.__engine.getWeather())).toBe('rain');
+  expect(errors).toEqual([]);
+});
+
+test('Duplicate puts a copy next to the original, and undo takes it away', async ({ page }) => {
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  await undoSteps(page, 1);
+  await page.evaluate((id) => {
+    window.__engine.setEntityScaleLevel(id, 2);
+    window.__engine.selectEntity(id);
+  }, man);
+  await undoSteps(page, 2);
+
+  await page.getByRole('button', { name: /Duplicate/ }).click();
+  await undoSteps(page, 3);
+  const things = await page.evaluate(() =>
+    window.__engine.listEntities().map((id) => {
+      const r = window.__engine.entities.get(id);
+      const p = r.entity.getPosition();
+      return { id, name: r.name, scaleLevel: r.scaleLevel, x: p.x, z: p.z };
+    })
+  );
+  expect(things.map((t) => t.name)).toEqual(['Man', 'Man 2']);
+  expect(things[1].scaleLevel).toBe(2);
+  expect(Math.hypot(things[0].x - things[1].x, things[0].z - things[1].z)).toBeGreaterThan(0.5);
+  // The copy is selected, so Ctrl+D copies again.
+  expect(await page.evaluate(() => window.__engine.selectedId)).toBe(things[1].id);
+
+  await page.keyboard.press('Control+z');
+  await undoSteps(page, 2);
+  expect(await page.evaluate(() => window.__engine.listEntities())).toEqual([man]);
+  expect(errors).toEqual([]);
+});
+
+test('undoing "take it out" puts the part back into the place', async ({ page }) => {
+  const errors = await openEditor(page);
+  await page.getByRole('button', { name: /Places/ }).first().click();
+  const city = await addFromLibrary(page, 'City');
+  await undoSteps(page, 1);
+
+  // Triangles the City draws (a taken-out van leaves a hole).
+  const drawn = () =>
+    page.evaluate((id) => {
+      let n = 0;
+      window.__engine.entities.get(id).entity.findComponents('render').forEach((r) =>
+        r.meshInstances.forEach((mi) => {
+          if (mi.visible) n += mi.mesh.primitive[0].count;
+        })
+      );
+      return n;
+    }, city);
+  const whole = await drawn();
+
+  const part = await page.evaluate((id) => window.__engine.takeOutPart(id, { mesh: 130, triangle: 592 }, 'thing', { name: 'Van' }), city);
+  expect(part).toBeTruthy();
+  await undoSteps(page, 2);
+  const withHole = await drawn();
+  expect(withHole).toBeLessThan(whole);
+
+  await page.keyboard.press('Control+z');
+  await undoSteps(page, 1);
+  expect(await page.evaluate(() => window.__engine.listEntities().length)).toBe(1);
+  expect(await drawn()).toBe(whole);
+
+  await page.keyboard.press('Control+y');
+  await undoSteps(page, 2);
+  expect(await page.evaluate((id) => !!window.__engine.entities.get(id)?.part, part)).toBe(true);
+  expect(await drawn()).toBe(withHole);
+  expect(errors).toEqual([]);
+});
+
+test('walking about as the player is not something to undo', async ({ page }) => {
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  await undoSteps(page, 1);
+  await page.evaluate((id) => window.__engine.setActivePlayer(id), man);
+  await page.evaluate(() => window.__engine.setMoveInput({ forward: true }));
+  await wait(page, 1200);
+  // A last step and leave player mode at once, before the editor's next check.
+  await page.evaluate((id) => {
+    const engine = window.__engine;
+    engine.setMoveInput({ forward: false });
+    engine.entities.get(id).entity.translate(0.5, 0, 0.5);
+    engine.clearActivePlayer();
+  }, man);
+  await wait(page, 1500);
+  expect(await page.evaluate(() => window.__engine.history.undo.length)).toBe(1);
+  expect(errors).toEqual([]);
+});

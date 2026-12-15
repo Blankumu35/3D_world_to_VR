@@ -470,42 +470,73 @@ function copyTriangles(device, part, keep) {
 /** Stops the environment drawing (and colliding with) the taken-out triangles. */
 export function removeFromEnvironment(app, entity, selection) {
   const { parts } = partIndex(entity);
-  const device = app.graphicsDevice;
   selection.members.forEach((pieces, i) => {
     const part = parts[i];
     pieces.forEach((k) => (part.pieceGone[k] = 1));
-    const left = [];
     for (let t = 0; t < part.triCount; t++) {
       if (pieces.has(part.triPiece[t])) part.removed[t] = 1;
-      if (!part.removed[t]) left.push(part.tris[t * 3], part.tris[t * 3 + 1], part.tris[t * 3 + 2]);
     }
-    const mi = part.mi;
-    const old = mi.mesh;
-    if (!left.length) {
-      mi.visible = false;
-      return;
-    }
-    const vertices = part.origMesh.vertexBuffer.numVertices;
-    const small = vertices <= 65535;
-    const ib = new pc.IndexBuffer(
-      device,
-      small ? pc.INDEXFORMAT_UINT16 : pc.INDEXFORMAT_UINT32,
-      left.length,
-      pc.BUFFER_STATIC,
-      (small ? Uint16Array.from(left) : Uint32Array.from(left)).buffer
-    );
-    const mesh = new pc.Mesh(device);
-    // Shares the loaded model's vertices; must not destroy them, since the
-    // library's copy of the model still uses them.
-    mesh.vertexBuffer = part.origMesh.vertexBuffer;
-    mesh.indexBuffer[0] = ib;
-    mesh.primitive[0] = { type: pc.PRIMITIVE_TRIANGLES, base: 0, baseVertex: 0, count: left.length, indexed: true };
-    mesh.aabb = part.origMesh.aabb;
-    mesh.destroy = function destroyKeepingVertices() {
-      this.vertexBuffer = null;
-      pc.Mesh.prototype.destroy.call(this);
-    };
-    mi.mesh = mesh;
-    if (old !== part.origMesh && old.refCount < 1) old.destroy();
+    redrawPart(app, part);
   });
+}
+
+/**
+ * The opposite of removeFromEnvironment: puts the pieces a thing was taken
+ * out with back into the environment (used by undo). `members` is the
+ * selection's members, as removeFromEnvironment got them.
+ */
+export function putBackInEnvironment(app, entity, members) {
+  const { parts } = partIndex(entity);
+  members.forEach((pieces, i) => {
+    const part = parts[i];
+    pieces.forEach((k) => (part.pieceGone[k] = 0));
+    for (let t = 0; t < part.triCount; t++) {
+      if (pieces.has(part.triPiece[t])) part.removed[t] = 0;
+    }
+    redrawPart(app, part);
+  });
+}
+
+/** Draws a mesh of the environment with only the triangles that are still in it. */
+function redrawPart(app, part) {
+  const device = app.graphicsDevice;
+  const left = [];
+  for (let t = 0; t < part.triCount; t++) {
+    if (!part.removed[t]) left.push(part.tris[t * 3], part.tris[t * 3 + 1], part.tris[t * 3 + 2]);
+  }
+  const mi = part.mi;
+  const old = mi.mesh;
+  if (!left.length) {
+    mi.visible = false;
+    return;
+  }
+  mi.visible = true;
+  if (left.length === part.triCount * 3) {
+    // Everything is back: draw the model's own mesh again.
+    mi.mesh = part.origMesh;
+    if (old !== part.origMesh && old.refCount < 1) old.destroy();
+    return;
+  }
+  const vertices = part.origMesh.vertexBuffer.numVertices;
+  const small = vertices <= 65535;
+  const ib = new pc.IndexBuffer(
+    device,
+    small ? pc.INDEXFORMAT_UINT16 : pc.INDEXFORMAT_UINT32,
+    left.length,
+    pc.BUFFER_STATIC,
+    (small ? Uint16Array.from(left) : Uint32Array.from(left)).buffer
+  );
+  const mesh = new pc.Mesh(device);
+  // Shares the loaded model's vertices; must not destroy them, since the
+  // library's copy of the model still uses them.
+  mesh.vertexBuffer = part.origMesh.vertexBuffer;
+  mesh.indexBuffer[0] = ib;
+  mesh.primitive[0] = { type: pc.PRIMITIVE_TRIANGLES, base: 0, baseVertex: 0, count: left.length, indexed: true };
+  mesh.aabb = part.origMesh.aabb;
+  mesh.destroy = function destroyKeepingVertices() {
+    this.vertexBuffer = null;
+    pc.Mesh.prototype.destroy.call(this);
+  };
+  mi.mesh = mesh;
+  if (old !== part.origMesh && old.refCount < 1) old.destroy();
 }
