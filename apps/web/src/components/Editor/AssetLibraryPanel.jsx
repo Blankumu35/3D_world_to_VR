@@ -27,7 +27,7 @@ function toPayload(item) {
       preset: item.preset || null
     };
   }
-  return { id: item.id, source: item.url, name: item.name, type: item.type, interaction: item.interaction || null, vehicle: !!item.vehicle };
+  return { id: item.id, source: item.url, name: item.name, type: item.type, interaction: item.interaction || null, vehicle: !!item.vehicle, preset: item.preset || null };
 }
 
 /** "https://x.org/models/red-bike.glb?v=2" -> "red-bike.glb" */

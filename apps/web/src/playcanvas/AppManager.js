@@ -677,8 +677,49 @@ export class AppManager {
     if (!box) return false;
 
     this.insideTarget = new pc.Vec3(box.center.x, box.center.y + eyeHeight, box.center.z);
+    // The box's middle can be in mid-air (a valley under tall hills) or
+    // inside a hill. Once the place's floors are known, stand on the one at
+    // its centre instead (settleView), unless the view has moved by then.
+    this.pendingView = { assetId, eyeHeight, target: this.insideTarget };
+    this.settleView();
     this.updateCamera();
     return true;
+  }
+
+  /**
+   * Puts a just-added place's viewpoint on its floor at the centre: the top
+   * of the solid part the box's middle is inside, or else the highest floor
+   * below the middle, or else the first surface above it. Waits (returns) until the floors have been worked out.
+   */
+  settleView() {
+    const pending = this.pendingView;
+    if (!pending) return;
+    const record = this.entities.get(pending.assetId);
+    if (!record || this.insideTarget !== pending.target) {
+      this.pendingView = null;
+      return;
+    }
+    const cols = record.collision?.cols;
+    if (!cols) return; // not ready yet; the floors' "done" calls this again
+    this.pendingView = null;
+    const box = this.getWorldAabb(record.entity);
+    const o = record.entity.getPosition();
+    const cy = box.center.y;
+    let inside = null;
+    let below = null;
+    let above = null;
+    forEachSpanInCircle(cols, box.center.x - o.x, box.center.z - o.z, 0.3, (lo, hi) => {
+      const top = o.y + hi;
+      if (o.y + lo <= cy && top >= cy) inside = Math.max(inside ?? -Infinity, top);
+      else if (top < cy) below = Math.max(below ?? -Infinity, top);
+      else above = Math.min(above ?? Infinity, top);
+    });
+    // Nothing under the middle: it's below a thin ground (a hillside or a
+    // landscape's surface), so stand on the first surface above it.
+    const floor = inside ?? below ?? above;
+    if (floor === null) return;
+    this.insideTarget = new pc.Vec3(box.center.x, floor + pending.eyeHeight, box.center.z);
+    this.updateCamera();
   }
 
   /** Leave "standing inside" mode and go back to the normal orbit camera. */
@@ -1544,6 +1585,7 @@ export class AppManager {
     const done = (cols) => {
       if (record.collision?.key === key) record.collision.cols = cols;
       for (const [id, r] of this.entities) if (r === record) this.setLoading(`floors:${id}`, null);
+      this.settleView();
     };
     try {
       this.collisionWorker ||= this.createCollisionWorker();

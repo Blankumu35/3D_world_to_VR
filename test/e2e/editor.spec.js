@@ -809,3 +809,25 @@ test('making a model shows its steps and how long it has taken', async ({ page }
   await expect(progress).toBeHidden({ timeout: 30_000 });
   expect(errors).toEqual([]);
 });
+
+test('every person and place in the library loads without errors', async ({ page }) => {
+  test.setTimeout(240_000);
+  const errors = await openEditor(page);
+  const people = ['Woman in purple', 'Woman in white', 'Woman in check', 'Woman in hijab', 'Woman in red', 'Young man', 'Old man'];
+  for (const name of people) {
+    const id = await addFromLibrary(page, name);
+    // Shrunk to the usual size and standing on the ground, upright.
+    expect(await heightOf(page, id)).toBeCloseTo(1.5, 1);
+    expect((await positionOf(page, id))[1]).toBeCloseTo(0, 1);
+  }
+  await page.getByRole('button', { name: /Places/ }).first().click();
+  for (const name of ['Park', 'Farm', 'Apartment', 'Skatepark', 'Campsite']) {
+    const id = await addFromLibrary(page, name);
+    // You arrive standing on its floor, not in the air above it.
+    await page.waitForFunction((id) => window.__engine.entities.get(id)?.collision?.cols && !window.__engine.pendingView, id, { timeout: 120_000 });
+    const eye = await page.evaluate(() => window.__engine.insideTarget.y);
+    expect(eye).toBeLessThan(20);
+    await page.evaluate((id) => window.__engine.removeEntity(id), id);
+  }
+  expect(errors).toEqual([]);
+});
