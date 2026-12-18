@@ -14,6 +14,10 @@ import { Birds } from './birds.js';
 import { Weather, WEATHER_TYPES } from './weather.js';
 import { Otherworld } from './otherworld.js';
 import { Graphics } from './graphics.js';
+import { measureWorld } from './worldWeight.js';
+import { BehaviourRunner, cleanRules } from './behaviours.js';
+import { getAssetById } from '../assets/AssetLibrary.js';
+import { Superpowers, cleanPowers, SPEED_FACTOR, SUPER_JUMP, FLY_CLIMB } from './superpowers.js';
 import { raycastEnvironment, selectPart, buildPartEntity, removeFromEnvironment, putBackInEnvironment, PART_REACH } from './environmentParts.js';
 import { validateScene } from '../../../../shared/scene/validateScene.js';
 import { migrateScene, CURRENT_SCENE_VERSION } from '../../../../shared/scene/migrate.js';
@@ -75,6 +79,11 @@ function defaultEnvironmentState() {
 // The other dimension past the world's edge: its sky and mist.
 const OTHERWORLD_SKY = { top: [10, 4, 32], bottom: [70, 32, 110] };
 const OTHERWORLD_AMBIENT = [0.22, 0.14, 0.38];
+// The camera's top-to-bottom view angle (degrees), and the most it opens up
+// to when the 3D view is narrow (fitFieldOfView).
+const BASE_FOV = 45;
+const MAX_FOV = 70;
+
 // How far players and vehicles can go in any direction (the other dimension goes on a long way).
 const FAR_LIMIT = 1000;
 
@@ -207,6 +216,9 @@ const BACKWARD_SPEED = 0.55;
 // higher than that. Anything taller is a wall unless they jump onto it.
 const STEP_HEIGHT = 0.3;
 const STEP_SHARE = 0.25;
+// Ramps and slopes up to about 40 degrees can be walked and driven up: the
+// ground may rise this much per metre moved, on top of the step height.
+const MAX_SLOPE = 0.84;
 // The flat ground everything stands on.
 const FLOOR_Y = 0;
 // Height of the free-look viewpoint's eye above its "feet".
@@ -331,7 +343,9 @@ export class AppManager {
       turnLeft: false, // ← arrow
       turnRight: false, // → arrow
       jump: false, // Space
-      descend: false // C (flying)
+      descend: false, // C (flying)
+      blast: false, // F (superpower)
+      dash: false // Q (superpower)
     };
     // Current ground velocity (world units/s). Input sets a target and this
     // eases towards it, so starts, stops and changes of direction are smooth.
@@ -493,6 +507,10 @@ export class AppManager {
     // Life and sound (see setAmbience).
     this.birds = new Birds(this.app);
     this.ambience = new Ambience();
+    // "When ..., do ..." rules on things (behaviours.js).
+    this.behaviourRunner = new BehaviourRunner(this);
+    // The played character's superpowers (superpowers.js).
+    this.superpowers = new Superpowers(this);
     this.applyAmbience();
 
     // Weather, and the other dimension past the world's edge.
@@ -505,7 +523,10 @@ export class AppManager {
     this.app.scene.fog.type = pc.FOG_LINEAR;
 
     this.resizeHandler = () => {
-      if (this.app && this.canvas.clientWidth && this.canvas.clientHeight) this.app.updateCanvasSize();
+      if (this.app && this.canvas.clientWidth && this.canvas.clientHeight) {
+        this.app.updateCanvasSize();
+        this.fitFieldOfView();
+      }
     };
     window.addEventListener('resize', this.resizeHandler);
     if (typeof ResizeObserver !== 'undefined') {
@@ -522,6 +543,8 @@ export class AppManager {
       this.updateXR();
       this.stepCharacterMovement(dt);
       this.stepWanderers(dt);
+      this.behaviourRunner?.update(dt);
+      this.superpowers?.update(dt);
       this.updateAnimations();
       this.birds?.update(dt);
       this.ambience?.update(dt, this.playerSounds());
@@ -628,6 +651,24 @@ export class AppManager {
 
     this.camera.setPosition(x, y, z);
     this.camera.lookAt(this.orbitTarget);
+  }
+
+  /**
+   * Keeps the side-to-side view as wide as on a normal widescreen view.
+   * The camera's angle is set top to bottom, so when the side panels are
+   * open and the 3D view gets narrow, it would show less and less from
+   * side to side. Below a 16:9 shape, the angle opens up instead (to a
+   * limit, past which things look stretched). VR sets its own angle.
+   */
+  fitFieldOfView() {
+    const cam = this.camera?.camera;
+    if (!cam || !this.canvas.clientHeight) return;
+    const aspect = this.canvas.clientWidth / this.canvas.clientHeight;
+    const base = BASE_FOV * pc.math.DEG_TO_RAD;
+    const wide = 2 * Math.atan(Math.tan(base / 2) * (16 / 9)); // side-to-side angle at 16:9
+    let fov = BASE_FOV;
+    if (aspect < 16 / 9) fov = 2 * Math.atan(Math.tan(wide / 2) / aspect) * pc.math.RAD_TO_DEG;
+    cam.fov = Math.min(fov, MAX_FOV);
   }
 
   /**
@@ -1057,15 +1098,35 @@ export class AppManager {
    * is 'builtin' | 'generated' | 'upload' (kept in "My things") | 'local'
    * (added from this computer without keeping it, so it can't be saved).
    */
+  /**
+   * A person or animal: from the library's Living tab, or anything that can
+   * move by itself (a rigged or animated model, e.g. an AI-made character
+   * once it has learnt to walk). Living things get back up when knocked over.
+   */
+  isLiving(record) {
+    return !!record && record.type !== 'environment' && !record.vehicle && !!(record.living || record.animation);
+  }
+
   listSceneItems() {
     return Array.from(this.entities.entries()).map(([id, r]) => ({
       id,
       name: r.name || id,
       type: r.type === 'environment' ? 'environment' : 'object',
+      living: this.isLiving(r),
       source: r.assetRef?.source || 'local',
       isPlayer: id === this.activePlayerId,
       interactable: !!r.interactable
     }));
+  }
+
+  /**
+   * How heavy the world is for a headset (worldWeight.js): detail, parts and
+   * picture memory, as light / heavy / tooHeavy, with the heaviest things.
+   */
+  measureWorldWeight() {
+    const things = [];
+    for (const [id, r] of this.entities) things.push({ id, name: r.name || id, entity: r.entity });
+    return measureWorld(things);
   }
 
   emitEntitiesChange() {
@@ -1101,6 +1162,7 @@ export class AppManager {
     if (!this.entities.has(assetId)) return false;
     if (this.driving && this.driving.vehicleId !== assetId) this.exitVehicle({ becomePlayer: false, force: true });
     this.activePlayerId = assetId;
+    this.flying = false;
     // Start with the camera behind it, looking the way it faces, so W goes
     // "into" the screen.
     this.orbit.yaw = this.entities.get(assetId).rotation[1] + 180;
@@ -1149,6 +1211,9 @@ export class AppManager {
       this.jumpRequested = true;
     }
     if (partial.running && !this.moveInput.running) this.tapBoost();
+    // Superpower keys (F, Q): once per press.
+    if (partial.blast && !this.moveInput.blast) this.superpowers?.use('blast');
+    if (partial.dash && !this.moveInput.dash) this.superpowers?.use('dash');
     Object.assign(this.moveInput, partial);
   }
 
@@ -1367,9 +1432,11 @@ export class AppManager {
     // Backing up is slower (BACKWARD_SPEED) and never a run.
     const movement = this.moverMovement();
     this.fadeBoost(dt, input.z > 0 || input.x !== 0);
+    const powers = playerRecord ? this.superpowers.active() : new Set();
     let speed = input.running ? this.runSpeed : this.walkSpeed;
     if (this.boost.level > 0) speed = Math.max(speed, this.runSpeed + this.boost.level * (movement.topSpeed - this.runSpeed));
-    const along = input.z * (input.z >= 0 ? speed : this.walkSpeed * BACKWARD_SPEED);
+    if (powers.has('speed')) speed *= SPEED_FACTOR;
+    const along = input.z * (input.z >= 0 ? speed : this.walkSpeed * BACKWARD_SPEED * (powers.has('speed') ? SPEED_FACTOR : 1));
     const side = input.x * speed;
     const want = new pc.Vec3(right.x * side + forward.x * along, 0, right.z * side + forward.z * along);
     // Ease towards it: about 0.1 s to get going (sooner or later with the
@@ -1380,8 +1447,16 @@ export class AppManager {
     if (want.lengthSq() === 0 && this.moveVelocity.lengthSq() < 0.0004) this.moveVelocity.set(0, 0, 0);
     const moving = this.moveVelocity.lengthSq() > 1e-6;
 
+    // Flying: Space goes up and C comes down instead of jumping.
+    const flyInput = powers.has('fly') ? (input.jumpHeld ? 1 : 0) - (input.descendHeld ? 1 : 0) : 0;
+    if (!powers.has('fly') && this.flying) {
+      // Lost the power in mid-air: it falls.
+      this.flying = false;
+      this.vertical = { mover: this.activePlayerId, vy: 0, airborne: true, cut: true, takeoff: 0 };
+    }
+
     // Nothing to move, turn or jump: leave the camera alone.
-    if (!moving && !turnDeg && !this.jumpRequested && !this.vertical?.airborne) return;
+    if (!moving && !turnDeg && !this.jumpRequested && !this.vertical?.airborne && !this.flying && !flyInput) return;
 
     if (!playerRecord && !this.insideTarget) {
       // Turning or jumping alone in the orbit view does nothing (there's
@@ -1413,6 +1488,8 @@ export class AppManager {
     // Horizontal: blocked only by the parts of other objects at its height
     // (their real shape, see collisionShape.js), so it can walk under
     // nothing and over low things, and jump past or onto anything.
+    const startX = pos.x;
+    const startZ = pos.z;
     if (moving) {
       // In small steps, so even at Flash speed it can't jump through a wall.
       const step = this.moveVelocity.clone().mulScalar(dt);
@@ -1430,9 +1507,30 @@ export class AppManager {
 
     // Vertical: jumping, standing on tops, stepping up small ledges and
     // falling off edges.
-    const ground = this.groundBelow(pos.x, pos.z, feet, excludeId);
+    // Up a ramp, the ground ahead may have risen by a slope's worth.
+    const climbed = this.vertical?.airborne ? 0 : MAX_SLOPE * Math.hypot(pos.x - startX, pos.z - startZ);
+    const ground = this.groundBelow(pos.x, pos.z, feet + climbed, excludeId);
     const ceiling = this.ceilingAbove(pos.x, pos.z, feet + body.height, excludeId);
-    pos.y = this.stepVertical(mover, feet, ground, input.jumpHeld, dt, ceiling - body.height) + body.feetOffset;
+    if (powers.has('fly') && (this.flying || flyInput > 0)) {
+      // Flying: up and down at FLY_CLIMB, hovering in between, no gravity;
+      // it lands (and walks again) when it comes down onto something.
+      this.jumpRequested = false;
+      this.vertical = null;
+      this.flying = true;
+      feet += flyInput * FLY_CLIMB * dt;
+      feet = Math.min(feet, ceiling - body.height, FLY_CEILING);
+      const below = this.groundBelow(pos.x, pos.z, feet, excludeId);
+      if (feet <= below + 0.02 && flyInput <= 0) {
+        feet = below;
+        this.flying = false;
+      }
+      feet = Math.max(feet, below);
+      pos.y = feet + body.feetOffset;
+    } else {
+      if (powers.has('fly')) this.jumpRequested = false; // Space flies instead
+      const jumpHeight = powers.has('jump') ? Math.max(this.jumpHeight * 3, SUPER_JUMP) : this.jumpHeight;
+      pos.y = this.stepVertical(mover, feet, ground, input.jumpHeld, dt, ceiling - body.height, jumpHeight) + body.feetOffset;
+    }
 
     if (playerRecord) {
       playerRecord.entity.setPosition(pos.x, pos.y, pos.z);
@@ -1454,14 +1552,14 @@ export class AppManager {
    * rising where its head would go through a ceiling (maxFeet). Returns the
    * new feet height.
    */
-  stepVertical(mover, feet, ground, held, dt, maxFeet = Infinity) {
+  stepVertical(mover, feet, ground, held, dt, maxFeet = Infinity, jumpHeight = this.jumpHeight) {
     let v = this.vertical;
     if (!v || v.mover !== mover) v = this.vertical = { mover, vy: 0, airborne: false, cut: true, takeoff: feet };
 
     if (this.jumpRequested) {
       this.jumpRequested = false;
       if (!v.airborne) {
-        Object.assign(v, { airborne: true, vy: Math.sqrt(2 * GRAVITY * this.jumpHeight), cut: false, takeoff: feet });
+        Object.assign(v, { airborne: true, vy: Math.sqrt(2 * GRAVITY * jumpHeight), cut: false, takeoff: feet });
       }
     }
 
@@ -1473,7 +1571,7 @@ export class AppManager {
 
     if (!held && !v.cut) {
       v.cut = true;
-      const tapHeight = Math.min(this.jumpHeight, Math.max(JUMP_TAP_MIN, this.jumpHeight * JUMP_TAP_SHARE));
+      const tapHeight = Math.min(jumpHeight, Math.max(JUMP_TAP_MIN, jumpHeight * JUMP_TAP_SHARE));
       v.vy = Math.min(v.vy, Math.sqrt(2 * GRAVITY * tapHeight));
     }
     // Exact motion under constant gravity, so the height reached doesn't
@@ -1547,8 +1645,15 @@ export class AppManager {
   resolveMove(fromX, fromZ, move, excludeId, feet = null, head = null) {
     // With a height range, use the shape-fitted test; without (VR teleport),
     // the simple footprint boxes.
-    const blocked = (x, z) =>
-      feet === null ? this.isPositionBlocked(x, z, excludeId) : this.isBlockedAt(x, z, feet, head, excludeId);
+    const blocked = (x, z) => {
+      if (feet === null) return this.isPositionBlocked(x, z, excludeId);
+      if (!this.isBlockedAt(x, z, feet, head, excludeId)) return false;
+      // Up a ramp the front of the footprint is always a little higher than
+      // the feet. Stand on the ground under the next spot (if it's only a
+      // slope's rise higher) and look again: only a real wall still blocks.
+      const g = this.groundBelow(x, z, feet + MAX_SLOPE * Math.hypot(x - fromX, z - fromZ), excludeId);
+      return g <= feet || this.isBlockedAt(x, z, g, g + (head - feet), excludeId, this.characterRadius, MAX_SLOPE * this.characterRadius);
+    };
     // Already inside something (dropped into a wall)? Let it walk out.
     if (feet !== null && blocked(fromX, fromZ)) return { x: fromX + move.x, z: fromZ + move.z };
     const tryPos = (x, z) => (blocked(x, z) ? null : { x, z });
@@ -1623,6 +1728,11 @@ export class AppManager {
     this.entities.forEach((record, id) => {
       // Hidden (a driver inside a car), or riding on top of what's moving.
       if (id === excludeId || !record.entity.enabled || id === this.driving?.driverId) return;
+      // Pushed about by physics while playing: the player pushes it (by
+      // momentum, physics.js) instead of being stopped by it, unless it's
+      // too heavy to push, which stops the player like anything else.
+      const physics = this.behaviourRunner?.physics;
+      if (physics?.isDynamic(id) && !physics.isHeavy(id)) return;
       if (record.type !== 'environment') {
         // Quick skip for objects nowhere near (environments are everywhere).
         const box = this.getWorldAabb(record.entity);
@@ -1691,12 +1801,31 @@ export class AppManager {
   }
 
   /** True if something at (x, z) is in the way of a body from `feet` to `head`. */
-  isBlockedAt(x, z, feet, head, excludeId, radius = this.characterRadius) {
+  isBlockedAt(x, z, feet, head, excludeId, radius = this.characterRadius, rise = 0) {
+    // `rise`: extra height allowed across the footprint (standing on a slope).
     let blocked = false;
     this.forEachColumnNear(x, z, excludeId, (bottom, top) => {
-      if (top > feet + this.stepHeight && bottom < head) blocked = true;
+      if (top > feet + this.stepHeight + rise && bottom < head) blocked = true;
     }, radius);
     return blocked;
+  }
+
+  /**
+   * The ground along a line from (x, z), `count` points `spacing` apart in
+   * direction (dx, dz), following it only where it rises gradually (a ramp
+   * or slope, at most MAX_SLOPE): a sudden rise (a wall, a box) isn't ground.
+   * `start` is the ground at the first point.
+   */
+  groundAlong(x, z, dx, dz, spacing, count, start, excludeId) {
+    const out = [start];
+    let prev = start;
+    for (let k = 1; k < count; k++) {
+      // Tops at most a slope's rise above the last point (groundBelow adds
+      // stepHeight, so take it off again here).
+      prev = this.groundBelow(x + dx * spacing * k, z + dz * spacing * k, prev + MAX_SLOPE * spacing - this.stepHeight + 0.02, excludeId);
+      out.push(prev);
+    }
+    return out;
   }
 
   /**
@@ -1926,6 +2055,16 @@ export class AppManager {
 
       // The viewer never selects: every drag just looks around. While
       // picking something in an environment, a click picks instead.
+      // While the world is played, a click on a thing with an "it's clicked"
+      // rule (or one that can be pushed) does that instead of selecting it.
+      if (this.behaviourRunner?.running && !this.partPick) {
+        const clicked = this.pickEntityAt(x, y);
+        if (clicked && this.behaviourRunner.clickable(clicked)) {
+          this.behaviourRunner.click(clicked);
+          this.pointer.down = false;
+          return;
+        }
+      }
       const hitId = this.readOnly || this.partPick ? null : this.pickEntityAt(x, y);
 
       if (hitId) {
@@ -2567,7 +2706,11 @@ export class AppManager {
       // Taken out of an environment: can't be kept in My things (its model is the whole place).
       isPart: !!record.part,
       wander: !!record.wander,
-      flipped: !!record.part?.flip
+      flipped: !!record.part?.flip,
+      behaviours: (record.behaviours || []).map((r) => ({ ...r })),
+      physics: record.physics || null,
+      living: this.isLiving(record),
+      powers: [...(record.powers || [])]
     };
   }
 
@@ -2749,7 +2892,7 @@ export class AppManager {
       const anim = record.animation;
       if (!anim) return;
       let want = anim.idle;
-      if (record.wanderState?.moving && id !== this.activePlayerId) want = anim.walk || anim.idle;
+      if ((record.wanderState?.moving || record.behaviourMoving) && id !== this.activePlayerId) want = anim.walk || anim.idle;
       if (id === this.activePlayerId) {
         const ry = record.rotation[1] * pc.math.DEG_TO_RAD;
         const backing = groundSpeed > 0 && Math.sin(ry) * v.x + Math.cos(ry) * v.z < -0.3 * groundSpeed;
@@ -3085,20 +3228,41 @@ export class AppManager {
     const offZ = v.cz - pos.z;
 
     if (d.speed) {
-      // Test circles along its length (a car isn't round), in small steps
-      // so it can't go through a wall at Flash speed.
+      // In small steps, so it can't go through a wall at Flash speed.
       const r = Math.max(0.1, v.halfWidth * 0.9);
-      const reach = Math.max(0, v.halfLength - r);
-      const n = Math.max(1, Math.ceil((2 * reach) / r) + 1);
       const total = d.speed * dt;
       const steps = Math.min(MAX_SUBSTEPS, Math.max(1, Math.ceil(Math.abs(total) / Math.max(0.2, r * 0.5))));
       for (let s = 0; s < steps; s++) {
         const nx = pos.x + (v.forward.x * total) / steps;
         const nz = pos.z + (v.forward.z * total) / steps;
+        // Small circles along and across the car, each tested standing on
+        // the ground under it. That ground is followed out from the middle
+        // of the car, so up a ramp it rises gradually along the car, while a
+        // wall or a box is still a wall (see groundAlong).
+        const fine = 0.3;
+        const halfL = Math.max(0, v.halfLength - fine);
+        const halfW = Math.max(0, v.halfWidth - fine);
+        const alongN = Math.max(1, Math.min(9, Math.ceil(halfL / Math.max(fine, halfL / 8))));
+        const spacing = alongN > 0 ? halfL / alongN : 0;
+        const sideX = -v.forward.z;
+        const sideZ = v.forward.x;
+        const moved = Math.abs(total) / steps;
         let blocked = false;
-        for (let i = 0; i < n && !blocked; i++) {
-          const t = n === 1 ? 0 : -reach + (2 * reach * i) / (n - 1);
-          blocked = this.isBlockedAt(nx + offX + v.forward.x * t, nz + offZ + v.forward.z * t, feet, feet + body.height, d.vehicleId, r);
+        for (const side of halfW > 0.05 ? [-halfW, 0, halfW] : [0]) {
+          if (blocked) break;
+          const mx = nx + offX + sideX * side;
+          const mz = nz + offZ + sideZ * side;
+          const g0 = this.groundBelow(mx, mz, feet + MAX_SLOPE * moved, d.vehicleId);
+          for (const dir of [1, -1]) {
+            if (blocked) break;
+            const fx = v.forward.x * dir;
+            const fz = v.forward.z * dir;
+            const grounds = this.groundAlong(mx, mz, fx, fz, spacing, alongN + 1, g0, d.vehicleId);
+            for (let k = 0; k <= alongN && !blocked; k++) {
+              const base = grounds[k];
+              blocked = this.isBlockedAt(mx + fx * spacing * k, mz + fz * spacing * k, base, feet + body.height, d.vehicleId, fine, MAX_SLOPE * fine);
+            }
+          }
         }
         if (blocked) {
           d.speed = 0; // bumped into something
@@ -3120,7 +3284,8 @@ export class AppManager {
 
     const cx = pos.x + offX;
     const cz = pos.z + offZ;
-    const ground = this.groundBelow(cx, cz, feet, d.vehicleId);
+    // Up a ramp the ground under the middle may have risen by a slope's worth.
+    const ground = this.groundBelow(cx, cz, feet + (d.mode === 'fly' ? 0 : MAX_SLOPE * Math.abs(d.speed * dt)), d.vehicleId);
     if (d.mode === 'fly') {
       // Space climbs and C comes down; otherwise it holds its height.
       this.jumpRequested = false;
@@ -3409,6 +3574,101 @@ export class AppManager {
   }
 
   /**
+   * Gives a thing its "When ..., do ..." rules (behaviours.js), replacing
+   * any it had. Invalid rules are dropped; at most MAX_RULES are kept.
+   */
+  setBehaviours(assetId, rules) {
+    const record = this.entities.get(assetId);
+    if (!record || record.type === 'environment') return false;
+    const clean = cleanRules(rules);
+    record.behaviours = clean.length ? clean : null;
+    this.behaviourRunner?.state.delete(assetId);
+    this.emitTransform(assetId);
+    return true;
+  }
+
+  /**
+   * Sends the character being played up into the air (a trampoline, from
+   * the "bounce the player up high" behaviour). Not while driving or in VR.
+   * Returns true if it did.
+   */
+  bouncePlayer(height = 4) {
+    const id = this.activePlayerId;
+    const record = id && this.entities.get(id);
+    if (!record || this.driving || this.isInVR()) return false;
+    const body = this.playerBody(record);
+    const feet = record.entity.getPosition().y - body.feetOffset;
+    this.vertical = { mover: id, vy: Math.sqrt(2 * GRAVITY * height), airborne: true, cut: true, takeoff: feet };
+    return true;
+  }
+
+  /** "Try it": runs one rule on a thing once, now, even when not playing. */
+  tryBehaviour(assetId, rule) {
+    return !!this.behaviourRunner?.tryRule(assetId, rule);
+  }
+
+  /** A character's superpowers (superpowers.js), replacing any it had. */
+  setPowers(assetId, powers) {
+    const record = this.entities.get(assetId);
+    if (!record || record.type === 'environment') return false;
+    const clean = cleanPowers(powers);
+    record.powers = clean.length ? clean : null;
+    this.emitTransform(assetId);
+    return true;
+  }
+
+  /** The superpowers a thing has ([] if none). */
+  getPowers(assetId) {
+    return [...(this.entities.get(assetId)?.powers || [])];
+  }
+
+  /**
+   * How a thing moves when bumped while the world is played (physics.js):
+   * null stays put, 'push' can be pushed, 'bouncy' bounces like a ball.
+   */
+  setPhysics(assetId, mode) {
+    const record = this.entities.get(assetId);
+    if (!record || record.type === 'environment') return false;
+    record.physics = mode === 'push' || mode === 'bouncy' ? mode : null;
+    this.emitTransform(assetId);
+    return true;
+  }
+
+  /**
+   * The nearest thing (not a place) a ray points at, using each thing's
+   * box: for clicking things with a VR controller. Within 20 m.
+   */
+  thingAlongRay(origin, dir) {
+    if (!origin || !dir) return null;
+    let best = null;
+    let bestT = 20;
+    const inv = [1 / (dir.x || 1e-9), 1 / (dir.y || 1e-9), 1 / (dir.z || 1e-9)];
+    this.entities.forEach((record, id) => {
+      if (record.type === 'environment' || !record.entity.enabled || id === this.xrHiddenId) return;
+      const box = this.getWorldAabb(record.entity);
+      if (!box) return;
+      const lo = [box.center.x - box.halfExtents.x, box.center.y - box.halfExtents.y, box.center.z - box.halfExtents.z];
+      const hi = [box.center.x + box.halfExtents.x, box.center.y + box.halfExtents.y, box.center.z + box.halfExtents.z];
+      const o = [origin.x, origin.y, origin.z];
+      let tMin = 0;
+      let tMax = bestT;
+      for (let a = 0; a < 3; a++) {
+        let t1 = (lo[a] - o[a]) * inv[a];
+        let t2 = (hi[a] - o[a]) * inv[a];
+        if (t1 > t2) [t1, t2] = [t2, t1];
+        tMin = Math.max(tMin, t1);
+        tMax = Math.min(tMax, t2);
+        if (tMin > tMax) return;
+      }
+      if (tMin < bestT) {
+        bestT = tMin;
+        best = id;
+      }
+    });
+    return best;
+  }
+
+  /**
    * One frame for every wanderer: stroll to a spot near where it started,
    * stop for a moment, pick another. Walls and other things turn it back;
    * it never walks off the world. A wanderer you're controlling, driving,
@@ -3538,6 +3798,9 @@ export class AppManager {
       // A spot from surfaceAt ({ x, y, z }): stand it there, on whatever
       // surface that is, instead of on the floor under the camera.
       dropAt = null,
+      // A person or animal (the library's Living tab). Left out, a built-in
+      // model's library entry decides.
+      living = null,
       // true: don't show it in the loading panel (setLoadingHandler).
       quiet = false
     } = options;
@@ -3606,7 +3869,8 @@ export class AppManager {
           localSource: assetRef ? null : source,
           animation,
           vehicle: null,
-          interactable: null
+          interactable: null,
+          living: living ?? (assetRef?.source === 'builtin' && !!getAssetById(assetRef.id)?.living)
         });
 
         if (exact) {
@@ -3838,6 +4102,13 @@ export class AppManager {
     // Trigger held = aiming, trigger released = jump.
     this.onXRSelectStart = (inputSource) => {
       if (inputSource.targetRayMode !== pc.XRTARGETRAY_POINTER) return;
+      // Pointing at a thing that does something when clicked: click it
+      // (behaviours.js) instead of starting a teleport.
+      const pointed = this.thingAlongRay(inputSource.getOrigin(), inputSource.getDirection());
+      if (pointed && this.behaviourRunner?.clickable(pointed)) {
+        this.behaviourRunner.click(pointed, inputSource.getOrigin());
+        return;
+      }
       this.xrState.aiming = inputSource;
       this.xrState.aimingBy = 'trigger';
     };
@@ -3847,6 +4118,9 @@ export class AppManager {
     };
     xr.input.on('selectstart', this.onXRSelectStart);
     xr.input.on('selectend', this.onXRSelectEnd);
+    // Squeezing a controller's grip: the force blast, if you have it.
+    this.onXRSqueeze = () => this.superpowers?.use('blast');
+    xr.input.on('squeezestart', this.onXRSqueeze);
   }
 
   /**
@@ -4136,7 +4410,8 @@ export class AppManager {
         warnings.push(`"${name}" was added from this computer without keeping it, so it can't be saved. Add it again with "Keep in My things" ticked.`);
         return;
       }
-      const p = record.entity.getPosition();
+      // Where it rests: a hop from a behaviour isn't saved.
+      const p = this.behaviourRunner?.restingPosition(id) || record.entity.getPosition();
       const interactable = record.interactable;
       entities.push({
         id,
@@ -4151,6 +4426,9 @@ export class AppManager {
         ...(record.part ? { part: { ...record.part } } : {}),
         ...(record.wander ? { wander: true } : {}),
         ...(record.movement ? { movement: { topSpeed: round4(record.movement.topSpeed), pickup: round4(record.movement.pickup) } } : {}),
+        ...(record.behaviours?.length ? { behaviours: record.behaviours.map((r) => ({ ...r })) } : {}),
+        ...(record.physics ? { physics: record.physics } : {}),
+        ...(record.powers?.length ? { powers: [...record.powers] } : {}),
         interaction:
           interactable && interactable.action && record.type !== 'environment'
             ? { label: interactable.label, action: { ...interactable.action } }
@@ -4311,6 +4589,8 @@ export class AppManager {
     this.entities.forEach((record, id) => {
       if (record.wander) ids.add(id);
     });
+    // Spinning or hopping because of a behaviour.
+    this.behaviourRunner?.busyIds().forEach((id) => ids.add(id));
     return ids;
   }
 
@@ -4318,7 +4598,8 @@ export class AppManager {
     const entities = [];
     const extras = new Map(); // what can't go in JSON: a model from this computer, a part's pieces
     this.entities.forEach((record, id) => {
-      const p = record.entity.getPosition();
+      // Where it rests: a hop from a behaviour isn't saved.
+      const p = this.behaviourRunner?.restingPosition(id) || record.entity.getPosition();
       const interactable = record.interactable;
       entities.push({
         id,
@@ -4333,6 +4614,9 @@ export class AppManager {
         part: record.part ? { ...record.part } : null,
         wander: !!record.wander,
         movement: record.movement ? { ...record.movement } : null,
+        behaviours: (record.behaviours || []).map((r) => ({ ...r })),
+        physics: record.physics || null,
+        powers: [...(record.powers || [])],
         interaction: interactable ? { label: interactable.label, action: interactable.action ? { ...interactable.action } : null } : null
       });
       extras.set(id, { localSource: record.localSource || null, partMembers: record.partMembers || null });
@@ -4523,6 +4807,9 @@ export class AppManager {
         if (!!record.wander !== e.wander) this.setWander(e.id, e.wander);
         if (e.movement) this.setMovement(e.id, e.movement);
         else record.movement = null;
+        if (JSON.stringify(record.behaviours || []) !== JSON.stringify(e.behaviours || [])) this.setBehaviours(e.id, e.behaviours || []);
+        if ((record.physics || null) !== (e.physics || null)) this.setPhysics(e.id, e.physics);
+        if (JSON.stringify(record.powers || []) !== JSON.stringify(e.powers || [])) this.setPowers(e.id, e.powers || []);
       }
       const interaction = record.interactable ? { label: record.interactable.label, action: record.interactable.action ? { ...record.interactable.action } : null } : null;
       if (JSON.stringify(interaction) !== JSON.stringify(e.interaction)) {
@@ -4656,6 +4943,10 @@ export class AppManager {
     fresh.interactable = record.interactable;
     fresh.movement = record.movement;
     fresh.vehicle = record.vehicle;
+    fresh.behaviours = record.behaviours;
+    fresh.living = record.living;
+    fresh.physics = record.physics;
+    fresh.powers = record.powers;
     fresh.wanderState = null;
 
     // The swap itself: same id, same place in the list. The player and the
@@ -4729,6 +5020,9 @@ export class AppManager {
     if (record.vehicle) this.setVehicle(id, record.vehicle);
     if (record.movement) this.setMovement(id, record.movement);
     if (record.wander) this.setWander(id, true);
+    if (record.behaviours?.length) this.setBehaviours(id, record.behaviours);
+    if (record.physics) this.setPhysics(id, record.physics);
+    if (record.powers?.length) this.setPowers(id, record.powers);
     if (record.interactable) this.setInteractable(id, { ...record.interactable });
     this.resolveObjectOverlap(id);
     this.emitEntitiesChange();
@@ -4803,6 +5097,9 @@ export class AppManager {
       if (e.vehicle) this.setVehicle(e.id, e.vehicle);
       if (e.movement) this.setMovement(e.id, e.movement);
       if (e.wander) this.setWander(e.id, true);
+      if (e.behaviours) this.setBehaviours(e.id, e.behaviours);
+      if (e.physics) this.setPhysics(e.id, e.physics);
+      if (e.powers) this.setPowers(e.id, e.powers);
     };
     const results = await Promise.allSettled(
       scene.entities.filter((e) => !e.part).map(async (e) => {
@@ -4881,6 +5178,10 @@ export class AppManager {
   }
 
   destroy() {
+    this.behaviourRunner?.destroy();
+    this.behaviourRunner = null;
+    this.superpowers?.destroy();
+    this.superpowers = null;
     this.graphics?.destroy();
     this.graphics = null;
     this.ambience?.destroy();
@@ -4922,6 +5223,7 @@ export class AppManager {
       this.app.xr.off('available', this.onXRAvailable);
       this.app.xr.input.off('selectstart', this.onXRSelectStart);
       this.app.xr.input.off('selectend', this.onXRSelectEnd);
+      this.app.xr.input.off('squeezestart', this.onXRSqueeze);
     }
     if (this.app) {
       if (this.updateHandler) this.app.off('update', this.updateHandler);

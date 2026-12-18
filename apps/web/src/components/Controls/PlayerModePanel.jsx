@@ -13,6 +13,7 @@ import {
   TEXT,
   MUTED
 } from '../Editor/panelStyles';
+import { POWERS } from '../../playcanvas/superpowers';
 
 const VIEW_MODES = [
   { id: 'normal', label: 'Free' },
@@ -39,7 +40,9 @@ export function PlayerModePanel({
   driving = null,
   movement = null,
   onMovementChange,
-  onGetOut
+  onGetOut,
+  powers = [],
+  onPowersChange
 }) {
   const activeObject = objects.find((o) => o.id === playerEntityId);
 
@@ -123,6 +126,9 @@ export function PlayerModePanel({
               onChange={onMovementChange}
             />
           )}
+          {onPowersChange && !driving && (
+            <SuperpowerSettings powers={powers} onChange={onPowersChange} />
+          )}
           {onJumpHeightChange && !driving && (
             <div style={sectionStyle}>
               <span style={sectionLabelStyle}>Jump height</span>
@@ -193,6 +199,36 @@ const DRIVING_WORDS = {
  * (how quickly). Both sliders are logarithmic, so the everyday speeds get
  * as much room as Superhero and Flash.
  */
+/** Toggle chips for the played character's superpowers. */
+function SuperpowerSettings({ powers, onChange }) {
+  const toggle = (id) => onChange(powers.includes(id) ? powers.filter((p) => p !== id) : [...powers, id]);
+  const chosen = POWERS.filter((p) => powers.includes(p.id));
+  return (
+    <div style={sectionStyle}>
+      <span style={sectionLabelStyle}>Superpowers</span>
+      <div style={{ ...rowStyle, flexWrap: 'wrap' }} role="group" aria-label="Superpowers">
+        {POWERS.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            style={powers.includes(p.id) ? chipActiveStyle : chipStyle}
+            aria-pressed={powers.includes(p.id)}
+            title={p.hint}
+            onClick={() => toggle(p.id)}
+          >
+            {p.icon} {p.label}
+          </button>
+        ))}
+      </div>
+      <p style={hintStyle}>
+        {chosen.length
+          ? chosen.map((p) => p.hint).join(' ')
+          : 'Pick any. They work while you play as it, and are saved with the world.'}
+      </p>
+    </div>
+  );
+}
+
 function SpeedSettings({ movement, name, onChange }) {
   const range = SPEED_RANGES[movement.kind] || SPEED_RANGES.character;
   const toSlider = (v) => (100 * Math.log(v / range.min)) / Math.log(range.max / range.min);

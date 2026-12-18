@@ -10,7 +10,9 @@ const IDLE_INPUT = {
   turnRight: false,
   running: false,
   jump: false,
-  descend: false
+  descend: false,
+  blast: false,
+  dash: false
 };
 
 // Inputs you type into. A focused slider, checkbox or button doesn't count,

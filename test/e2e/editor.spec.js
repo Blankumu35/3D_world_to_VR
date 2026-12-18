@@ -25,7 +25,13 @@ async function openEditor(page, { welcome = false } = {}) {
 /** Clicks a card in the asset library and returns the new thing's id once it's loaded. */
 async function addFromLibrary(page, name) {
   const before = await page.evaluate(() => window.__engine.listEntities());
-  await page.getByTitle(`Drag onto the scene, or click to add "${name}"`).click();
+  // The card may be on another library tab (Objects, Living, Places).
+  const card = page.getByTitle(`Drag onto the scene, or click to add "${name}"`);
+  for (const tab of [/Objects/, /Living/, /Places/]) {
+    if (await card.count()) break;
+    await page.getByRole('button', { name: tab }).first().click();
+  }
+  await card.click();
   const handle = await page.waitForFunction(
     ({ before, name }) => {
       const engine = window.__engine;
@@ -643,6 +649,7 @@ test('dragging a card shows where it will land, and it lands there', async ({ pa
   const carTop = (await extent(page, car)).top;
   const target = await onScreen(page, car);
 
+  await page.getByRole('button', { name: /Living/ }).first().click();
   const card = page.getByTitle('Drag onto the scene, or click to add "Fox"');
   const cardBox = await card.boundingBox();
   await page.mouse.move(cardBox.x + cardBox.width / 2, cardBox.y + cardBox.height / 2);
@@ -784,6 +791,7 @@ test('a big model shows how much has downloaded, then the panel goes', async ({ 
   await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
   await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 40, downloadThroughput: 3 * 1024 * 1024, uploadThroughput: 1e6 });
 
+  await page.getByRole('button', { name: /Living/ }).first().click();
   await page.getByTitle('Drag onto the scene, or click to add "Super Human"').click();
   const panel = page.getByRole('status', { name: 'Loading' });
   await expect(panel).toContainText('Super Human');
@@ -829,5 +837,848 @@ test('every person and place in the library loads without errors', async ({ page
     expect(eye).toBeLessThan(20);
     await page.evaluate((id) => window.__engine.removeEntity(id), id);
   }
+  expect(errors).toEqual([]);
+});
+
+test('with the side panels open the camera sees as far to the sides as with them hidden', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const errors = await openEditor(page);
+  const view = () => page.evaluate(() => {
+    const e = window.__engine;
+    const aspect = e.canvas.clientWidth / e.canvas.clientHeight;
+    const v = (e.camera.camera.fov * Math.PI) / 180;
+    return { fov: e.camera.camera.fov, across: (2 * Math.atan(Math.tan(v / 2) * aspect) * 180) / Math.PI };
+  });
+  const open = await view();
+  // Both panels open: the 3D view is narrow, so the angle opens up...
+  expect(open.fov).toBeGreaterThan(50);
+  // ...and hidden, it's the usual 45 degrees on a wide view.
+  await page.getByRole('button', { name: 'Hide this panel' }).first().click();
+  await page.getByRole('button', { name: 'Hide this panel' }).first().click();
+  await page.waitForTimeout(500);
+  const hidden = await view();
+  expect(hidden.fov).toBeCloseTo(45, 0);
+  // Side to side, the narrow view still shows nearly as much.
+  expect(open.across).toBeGreaterThan(hidden.across * 0.85);
+  expect(errors).toEqual([]);
+});
+
+// ---- How heavy the world is for a headset ----
+
+test('the headset meter goes from light to too heavy, and names the heaviest thing', async ({ page }) => {
+  const errors = await openEditor(page);
+  const meter = page.getByTestId('weight-meter');
+  await expect(meter).toHaveAttribute('data-level', 'light');
+  await expect(meter).toContainText('Light');
+  await page.getByRole('button', { name: /Places/ }).first().click();
+  await addFromLibrary(page, 'City');
+  await expect(meter).toHaveAttribute('data-level', 'tooHeavy', { timeout: 30_000 });
+  await meter.click();
+  const details = page.getByRole('dialog', { name: 'World weight' });
+  await expect(details).toContainText('Heaviest things');
+  await expect(details).toContainText('City');
+  expect(errors).toEqual([]);
+});
+
+// ---- "When ..., do ..." behaviours ----
+
+const rulesOf = (page, id) => page.evaluate((id) => window.__engine.getTransform(id).behaviours, id);
+const turnOf = (page, id) => page.evaluate((id) => {
+  const q = window.__engine.entities.get(id).entity.getLocalRotation();
+  return Math.round(q.y * 1000) / 1000;
+}, id);
+
+test('a thing can be given a rule in the panel, and it is saved, undone and copied', async ({ page }) => {
+  const errors = await openEditor(page);
+  const car = await addFromLibrary(page, 'Car');
+  await page.evaluate((id) => window.__engine.selectEntity(id), car);
+  const panel = page.getByTestId('behaviours');
+  await panel.getByRole('button', { name: '+ Add a rule' }).click();
+  const rule = panel.getByTestId('behaviour-rule').first();
+  await rule.getByLabel('When').selectOption('every');
+  await rule.getByLabel('Seconds').fill('2');
+  await rule.getByLabel('Do').selectOption('sound');
+  await rule.getByLabel('Sound').selectOption('horn');
+  expect(await rulesOf(page, car)).toEqual([{ when: 'every', do: 'sound', seconds: 2, sound: 'horn' }]);
+
+  // Saved with the world.
+  const { scene: saved } = await page.evaluate(() => window.__engine.serializeScene({ title: 'Test' }));
+  expect(saved.entities.find((e) => e.name === 'Car').behaviours).toEqual([{ when: 'every', do: 'sound', seconds: 2, sound: 'horn' }]);
+
+  // Undo takes the rule away again (it waits for the world to settle first).
+  await wait(page, 1200);
+  // Quick edits can be one undo step; undo until the rule has gone.
+  let undos = 0;
+  while ((await rulesOf(page, car)).length && undos < 6) {
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    undos += 1;
+    await wait(page, 300);
+  }
+  expect(await rulesOf(page, car)).toEqual([]);
+  for (let i = 0; i < undos; i++) await page.getByRole('button', { name: 'Redo', exact: true }).click();
+  await expect.poll(() => rulesOf(page, car)).toEqual([{ when: 'every', do: 'sound', seconds: 2, sound: 'horn' }]);
+
+  // A copy brings its rules with it.
+  const copy = await page.evaluate((id) => window.__engine.duplicateEntity(id), car);
+  expect(await rulesOf(page, copy)).toEqual([{ when: 'every', do: 'sound', seconds: 2, sound: 'horn' }]);
+  expect(errors).toEqual([]);
+});
+
+test('rules run while playing, and stopping puts everything back', async ({ page }) => {
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  const car = await addFromLibrary(page, 'Car');
+  await page.evaluate((id) => window.__engine.setBehaviours(id, [
+    { when: 'start', do: 'toggle' },
+    { when: 'every', do: 'spin', seconds: 1 }
+  ]), car);
+  const restTurn = await turnOf(page, car);
+  const restSpot = await positionOf(page, car);
+
+  // Not playing: nothing happens.
+  await wait(page, 1500);
+  expect(await page.evaluate((id) => window.__engine.entities.get(id).entity.enabled, car)).toBe(true);
+
+  // Playing: it hides at the start, and turns every second.
+  await page.evaluate((id) => window.__engine.setActivePlayer(id), man);
+  await expect.poll(() => page.evaluate((id) => window.__engine.entities.get(id).entity.enabled, car)).toBe(false);
+  await page.evaluate((id) => window.__engine.tryBehaviour(id, { when: 'start', do: 'toggle' }), car); // show it again
+  await expect.poll(() => turnOf(page, car), { timeout: 5000 }).not.toBe(restTurn);
+
+  // Stop: back where it was, the way it was facing, and showing.
+  await page.evaluate(() => window.__engine.clearActivePlayer());
+  await wait(page, 200);
+  expect(await page.evaluate((id) => window.__engine.entities.get(id).entity.enabled, car)).toBe(true);
+  expect(await turnOf(page, car)).toBe(restTurn);
+  expect(distance(await positionOf(page, car), restSpot)).toBeLessThan(0.01);
+  expect(errors).toEqual([]);
+});
+
+test('"comes near" and "say" put a speech bubble over the thing', async ({ page }) => {
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  const fox = await addFromLibrary(page, 'Fox');
+  await page.evaluate((id) => window.__engine.setBehaviours(id, [{ when: 'near', do: 'say', text: 'Hello there!' }]), fox);
+  const bubbles = () => page.evaluate(() => window.__engine.behaviourRunner.bubbles.length);
+  // Far away: no bubble. Then the man is put right next to the fox.
+  await page.evaluate(({ man, fox }) => {
+    const e = window.__engine;
+    const f = e.entities.get(fox).entity.getPosition();
+    e.entities.get(man).entity.setPosition(f.x + 12, f.y, f.z);
+    e.setActivePlayer(man);
+  }, { man, fox });
+  await wait(page, 300);
+  expect(await bubbles()).toBe(0);
+  await page.evaluate(({ man, fox }) => {
+    const e = window.__engine;
+    const f = e.entities.get(fox).entity.getPosition();
+    e.entities.get(man).entity.setPosition(f.x + 1, f.y, f.z);
+  }, { man, fox });
+  await expect.poll(bubbles).toBe(1);
+  expect(errors).toEqual([]);
+});
+
+test('rules run in the VR viewer too', async ({ page, request }) => {
+  const scene = JSON.parse(await (await import('node:fs/promises')).readFile('shared/scene/starters/snow-day.world.json', 'utf8'));
+  const target = scene.entities.find((e) => e.type === 'object');
+  target.behaviours = [{ when: 'start', do: 'toggle' }];
+  const res = await request.post('/api/scenes', { data: scene });
+  expect(res.status()).toBe(201);
+  const { viewPath } = await res.json();
+  await page.goto(viewPath);
+  await page.waitForFunction((id) => window.__engine?.entities.get(id), target.id, { timeout: 60_000 });
+  await expect.poll(() => page.evaluate((id) => window.__engine.entities.get(id).entity.enabled, target.id)).toBe(false);
+});
+
+// ---- Physics: things that can be pushed, and bouncy things ----
+
+test('a pushable box falls, is pushed by the player, and goes back when play stops', async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  const car = await addFromLibrary(page, 'Car');
+  // A toy-sized car (light enough to kick), lifted into the air and pushable.
+  await page.evaluate((id) => {
+    const e = window.__engine;
+    e.setEntityScaleLevel(id, e.factorToLevel ? e.factorToLevel(0.25) : -60);
+    const p = e.entities.get(id).entity.getPosition();
+    e.entities.get(id).entity.setPosition(p.x + 4, 3, p.z);
+    e.setPhysics(id, 'push');
+  }, car);
+  await page.locator('[data-testid="physics"]').count(); // (panel may not be open)
+  const start = await positionOf(page, car);
+  await page.evaluate((id) => window.__engine.setActivePlayer(id), man);
+  // It falls to the ground once physics has loaded.
+  await expect.poll(async () => (await positionOf(page, car))[1], { timeout: 30_000 }).toBeLessThan(1);
+  // Clicking it flicks it away (once it has landed).
+  await wait(page, 1000);
+  const before = await positionOf(page, car);
+  await page.evaluate((id) => window.__engine.behaviourRunner.click(id), car);
+  await expect.poll(async () => distance(await positionOf(page, car), before), { timeout: 10_000 }).toBeGreaterThan(0.5);
+  // Stop: back in the air where it was put.
+  await page.evaluate(() => window.__engine.clearActivePlayer());
+  await wait(page, 200);
+  const back = await positionOf(page, car);
+  expect(distance(back, start)).toBeLessThan(0.01);
+  expect(back[1]).toBeCloseTo(start[1], 2);
+  // Saved with the world.
+  const { scene } = await page.evaluate(() => window.__engine.serializeScene({ title: 'Test' }));
+  expect(scene.entities.find((e) => e.name === 'Car').physics).toBe('push');
+  expect(errors).toEqual([]);
+});
+
+test('"something hits it": a bouncy ball dropped on a thing makes it speak', async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  const fox = await addFromLibrary(page, 'Fox');
+  const ball = await addFromLibrary(page, 'Robot');
+  await page.evaluate(({ fox, ball, man }) => {
+    const e = window.__engine;
+    const f = e.entities.get(fox).entity.getPosition();
+    e.entities.get(ball).entity.setPosition(f.x, f.y + 4, f.z);
+    e.setPhysics(ball, 'bouncy');
+    e.setBehaviours(fox, [{ when: 'hit', do: 'say', text: 'Ouch!' }]);
+    const m = e.entities.get(man).entity.getPosition();
+    e.entities.get(man).entity.setPosition(m.x + 15, m.y, m.z);
+    e.setActivePlayer(man);
+  }, { fox, ball, man });
+  await expect.poll(() => page.evaluate(() => window.__engine.behaviourRunner.bubbles.length), { timeout: 30_000 }).toBe(1);
+  expect(errors).toEqual([]);
+});
+
+test('"it\'s clicked" fires when a thing is clicked while playing, instead of selecting it', async ({ page }) => {
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  const fox = await addFromLibrary(page, 'Fox');
+  await page.evaluate(({ fox, man }) => {
+    const e = window.__engine;
+    e.setBehaviours(fox, [{ when: 'click', do: 'grow' }]);
+    e.setActivePlayer(man);
+    e.selectEntity(null);
+  }, { fox, man });
+  await wait(page, 300);
+  // Click the middle of the fox on screen.
+  const spot = await page.evaluate((id) => {
+    const e = window.__engine;
+    const c = e.getWorldAabb(e.entities.get(id).entity).center;
+    const s = e.camera.camera.worldToScreen(c);
+    const r = e.canvas.getBoundingClientRect();
+    return { x: r.left + s.x, y: r.top + s.y };
+  }, fox);
+  const scale = () => page.evaluate((id) => window.__engine.entities.get(id).entity.getLocalScale().x, fox);
+  const rest = await scale();
+  await page.mouse.click(spot.x, spot.y);
+  await expect.poll(scale, { timeout: 3000 }).toBeGreaterThan(rest * 1.1);
+  await expect.poll(scale, { timeout: 3000 }).toBeCloseTo(rest, 4);
+  expect(await page.evaluate(() => window.__engine.selectedId)).not.toBe(fox);
+  expect(errors).toEqual([]);
+});
+
+test('"follow the player" walks after the player, and goes back when play stops', async ({ page }) => {
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  const fox = await addFromLibrary(page, 'Fox');
+  await page.evaluate(({ fox, man }) => {
+    const e = window.__engine;
+    const f = e.entities.get(fox).entity.getPosition();
+    e.entities.get(man).entity.setPosition(f.x + 8, f.y, f.z);
+    e.setBehaviours(fox, [{ when: 'start', do: 'follow' }]);
+  }, { fox, man });
+  const start = await positionOf(page, fox);
+  await page.evaluate((id) => window.__engine.setActivePlayer(id), man);
+  await expect.poll(async () => distance(await positionOf(page, fox), start), { timeout: 5000 }).toBeGreaterThan(2);
+  await page.evaluate(() => window.__engine.clearActivePlayer());
+  await wait(page, 200);
+  expect(distance(await positionOf(page, fox), start)).toBeLessThan(0.01);
+  expect(errors).toEqual([]);
+});
+
+// ---- People and animals ----
+
+test('people and animals have their own library tab and group in the Things list', async ({ page }) => {
+  const errors = await openEditor(page);
+  await page.getByRole('button', { name: /Living/ }).first().click();
+  await expect(page.getByTitle('Drag onto the scene, or click to add "Fox"')).toBeVisible();
+  await expect(page.getByTitle('Drag onto the scene, or click to add "Car"')).toHaveCount(0);
+  await addFromLibrary(page, 'Fox');
+  await page.getByRole('button', { name: /Objects/ }).first().click();
+  await addFromLibrary(page, 'Car');
+  await page.evaluate(() => window.__engine.selectEntity(null));
+  await page.getByRole('tab', { name: /Things/ }).click();
+  const list = page.getByTestId('things-list');
+  await expect(list).toContainText('People & animals (1)');
+  await expect(list).toContainText('Objects (1)');
+  expect(errors).toEqual([]);
+});
+
+const uprightness = (page, id) => page.evaluate((id) => {
+  const e = window.__engine;
+  return e.entities.get(id).entity.up.y;
+}, id);
+
+test('a person knocked over gets back up; a car knocked over stays down', async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors = await openEditor(page);
+  const fox = await addFromLibrary(page, 'Fox');
+  await page.getByRole('button', { name: /Living/ }).first().click();
+  const man = await addFromLibrary(page, 'Man');
+  await page.getByRole('button', { name: /Objects/ }).first().click();
+  const car = await addFromLibrary(page, 'Car');
+  await page.evaluate(({ man, car, fox }) => {
+    const e = window.__engine;
+    e.entities.get(man).entity.setPosition(-4, 0, -4);
+    e.entities.get(car).entity.setPosition(4, 0, -4);
+    e.entities.get(fox).entity.setPosition(0, 0, 8);
+    e.setPhysics(man, 'push');
+    e.setPhysics(car, 'push');
+    e.setActivePlayer(fox);
+  }, { man, car, fox });
+  await page.waitForFunction(() => window.__engine.behaviourRunner.physics.world, null, { timeout: 30_000 });
+  // Knock both flat on their sides.
+  await page.evaluate(({ man, car }) => {
+    const ph = window.__engine.behaviourRunner.physics;
+    for (const id of [man, car]) {
+      const b = ph.bodies.get(id);
+      const s = Math.SQRT1_2;
+      b.body.setRotation({ x: 0, y: 0, z: s, w: s }, true);
+      const t = b.body.translation();
+      b.body.setTranslation({ x: t.x, y: 0.6, z: t.z }, true);
+    }
+  }, { man, car });
+  await wait(page, 600);
+  expect(await uprightness(page, man)).toBeLessThan(0.5);
+  // The man gets up within a few seconds; the car is still on its side.
+  await expect.poll(() => uprightness(page, man), { timeout: 8000 }).toBeGreaterThan(0.95);
+  expect(await uprightness(page, car)).toBeLessThan(0.5);
+  expect(errors).toEqual([]);
+});
+
+test('characters walk and drive up the skatepark ramp without jumping, but walls still stop them', async ({ page }) => {
+  test.setTimeout(180_000);
+  const errors = await openEditor(page);
+  await page.getByRole('button', { name: /Places/ }).first().click();
+  const park = await addFromLibrary(page, 'Skatepark');
+  await page.waitForFunction((id) => window.__engine.entities.get(id).collision?.cols, park, { timeout: 120_000 });
+  // The kicker ramp: at (-8.35, -4.85) its floor rises 0.88 m over 2 m going +x.
+  await page.getByRole('button', { name: /Living/ }).first().click();
+  const man = await addFromLibrary(page, 'Man');
+  const climb = (id) => page.evaluate(async (id) => {
+    const e = window.__engine;
+    const y0 = e.entities.get(id).entity.getPosition().y;
+    let top = y0;
+    e.setMoveInput({ forward: true });
+    for (let i = 0; i < 30; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      top = Math.max(top, e.entities.get(id).entity.getPosition().y);
+    }
+    e.setMoveInput({ forward: false });
+    return top - y0;
+  }, id);
+  await page.evaluate((id) => {
+    const e = window.__engine;
+    e.entities.get(id).entity.setPosition(-9.35, 1.8, -4.85);
+    e.setEntityRotation(id, [0, 90, 0]);
+    e.setActivePlayer(id);
+  }, man);
+  expect(await climb(man)).toBeGreaterThan(0.8);
+  // A car (taller than a step, out in the open) is still a wall.
+  await page.evaluate(() => window.__engine.clearActivePlayer());
+  await page.getByRole('button', { name: /Objects/ }).first().click();
+  const car = await addFromLibrary(page, 'Car');
+  await page.evaluate(({ man, car }) => {
+    const e = window.__engine;
+    e.entities.get(car).entity.setPosition(6, 1.8, 8);
+    e.entities.get(man).entity.setPosition(3, 1.8, 8);
+    e.setEntityRotation(man, [0, 90, 0]);
+    e.setActivePlayer(man);
+  }, { man, car });
+  await page.evaluate(async () => {
+    const e = window.__engine;
+    e.setMoveInput({ forward: true });
+    await new Promise((r) => setTimeout(r, 3000));
+    e.setMoveInput({ forward: false });
+  });
+  const box = await page.evaluate((id) => { const e = window.__engine; const b = e.getWorldAabb(e.entities.get(id).entity); return b.center.x - b.halfExtents.x; }, car);
+  expect((await positionOf(page, man))[0]).toBeLessThan(box);
+  expect(errors).toEqual([]);
+});
+
+test('momentum: the same kick sends a light thing much further than a heavy one', async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors = await openEditor(page);
+  const fox = await addFromLibrary(page, 'Fox');
+  const big = await addFromLibrary(page, 'Car');
+  const small = await addFromLibrary(page, 'Car');
+  await page.evaluate(({ fox, big, small }) => {
+    const e = window.__engine;
+    e.setEntityScaleLevel(big, 60); // a full-size car (the library one is toy-sized)
+    e.setEntityScaleLevel(small, -60); // a tiny toy car
+    e.entities.get(big).entity.setPosition(-8, 0, -8);
+    e.entities.get(small).entity.setPosition(6, 0, -6);
+    e.entities.get(fox).entity.setPosition(0, 0, 8);
+    e.setPhysics(big, 'push');
+    e.setPhysics(small, 'push');
+    e.setActivePlayer(fox);
+  }, { fox, big, small });
+  await page.waitForFunction(() => window.__engine.behaviourRunner.physics.world, null, { timeout: 30_000 });
+  await wait(page, 1500); // settled on the ground
+  const masses = await page.evaluate(({ big, small }) => {
+    const ph = window.__engine.behaviourRunner.physics;
+    return [ph.bodies.get(big).mass, ph.bodies.get(small).mass];
+  }, { big, small });
+  expect(masses[0]).toBeGreaterThan(masses[1] * 20);
+  const before = [await positionOf(page, big), await positionOf(page, small)];
+  await page.evaluate(({ big, small }) => {
+    const ph = window.__engine.behaviourRunner.physics;
+    ph.kick(big, { x: 0, z: -1 });
+    ph.kick(small, { x: 0, z: -1 });
+  }, { big, small });
+  await wait(page, 2500);
+  const movedBig = distance(await positionOf(page, big), before[0]);
+  const movedSmall = distance(await positionOf(page, small), before[1]);
+  expect(movedSmall).toBeGreaterThan(1);
+  expect(movedSmall).toBeGreaterThan(movedBig * 5);
+  expect(errors).toEqual([]);
+});
+
+test('momentum: walking into a light box pushes it; a heavy car stops the walker', async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  const toy = await addFromLibrary(page, 'Car');
+  const car = await addFromLibrary(page, 'Car');
+  await page.evaluate(({ man, toy, car }) => {
+    const e = window.__engine;
+    e.setEntityScaleLevel(toy, -60);
+    e.setEntityScaleLevel(car, 60); // a full-size car (the library one is toy-sized)
+    e.entities.get(man).entity.setPosition(0, 0, 0);
+    e.entities.get(toy).entity.setPosition(0, 0, 1.2);
+    e.entities.get(car).entity.setPosition(16, 0, 0);
+    e.setPhysics(toy, 'push');
+    e.setPhysics(car, 'push');
+    e.setEntityRotation(man, [0, 0, 0]);
+    e.setActivePlayer(man);
+  }, { man, toy, car });
+  await page.waitForFunction(() => window.__engine.behaviourRunner.physics.world, null, { timeout: 30_000 });
+  await wait(page, 800);
+  const walk = (ms) => page.evaluate(async (ms) => {
+    const e = window.__engine;
+    e.setMoveInput({ forward: true });
+    await new Promise((r) => setTimeout(r, ms));
+    e.setMoveInput({ forward: false });
+  }, ms);
+  // Into the toy car (+z): it gets pushed along ahead.
+  const toyStart = await positionOf(page, toy);
+  await walk(3000);
+  expect((await positionOf(page, toy))[2] - toyStart[2]).toBeGreaterThan(1);
+  // Into the real car (+x): it hardly moves, and the man stops at it.
+  await page.evaluate(({ man }) => {
+    const e = window.__engine;
+    e.entities.get(man).entity.setPosition(5, 0, 0);
+    e.setEntityRotation(man, [0, 90, 0]);
+  }, { man });
+  const carStart = await positionOf(page, car);
+  await walk(3000);
+  expect(distance(await positionOf(page, car), carStart)).toBeLessThan(0.3);
+  const front = await page.evaluate((id) => { const e = window.__engine; const b = e.getWorldAabb(e.entities.get(id).entity); return b.center.x - b.halfExtents.x; }, car);
+  expect((await positionOf(page, man))[0]).toBeLessThan(front);
+  expect(errors).toEqual([]);
+});
+
+test('momentum: a car being driven sends a light ball flying', async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  const car = await addFromLibrary(page, 'Car');
+  const ball = await addFromLibrary(page, 'Fox');
+  await page.evaluate(({ man, car, ball }) => {
+    const e = window.__engine;
+    e.setEntityRotation(car, [0, 0, 0]);
+    e.entities.get(car).entity.setPosition(0, 0, 0);
+    e.entities.get(man).entity.setPosition(1.5, 0, 0);
+    e.entities.get(ball).entity.setPosition(0, 0, 5);
+    e.setEntityScaleLevel(ball, -40);
+    e.setPhysics(ball, 'bouncy');
+    e.setActivePlayer(man);
+  }, { man, car, ball });
+  await page.waitForFunction(() => window.__engine.behaviourRunner.physics.world, null, { timeout: 30_000 });
+  await wait(page, 800);
+  const forward = await page.evaluate((car) => {
+    const e = window.__engine;
+    e.enterVehicle(car);
+    const f = e.vehicleShape(e.entities.get(car)).forward;
+    return [f.x, f.z];
+  }, car);
+  // Point the ball in front of the car, whichever way the model faces.
+  await page.evaluate(({ ball, forward }) => {
+    window.__engine.behaviourRunner.physics.bodies.get(ball).body.setTranslation({ x: forward[0] * 5, y: 0.5, z: forward[1] * 5 }, true);
+  }, { ball, forward });
+  await wait(page, 600);
+  const start = await positionOf(page, ball);
+  // Drive until the car is well past where the ball was (a slow machine
+  // runs fewer frames a second, so go by distance, not time).
+  await page.evaluate(async ({ car, forward }) => {
+    const e = window.__engine;
+    e.setMoveInput({ forward: true });
+    const t0 = performance.now();
+    while (performance.now() - t0 < 20000) {
+      const p = e.entities.get(car).entity.getPosition();
+      if (p.x * forward[0] + p.z * forward[1] > 9) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    e.setMoveInput({ forward: false });
+  }, { car, forward });
+  expect(distance(await positionOf(page, ball), start)).toBeGreaterThan(3);
+  expect(errors).toEqual([]);
+});
+
+// ---- More behaviours: signals, points, trampolines, jumps ----
+
+/** Records every rule that fires: [{ id, when, do }]. */
+const recordFired = (page) => page.evaluate(() => {
+  window.__fired = [];
+  window.__engine.onBehaviourFired = (id, rule) => window.__fired.push({ id, when: rule.when, do: rule.do });
+});
+const fired = (page) => page.evaluate(() => window.__fired);
+
+test('a signal sent by one thing sets off another', async ({ page }) => {
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  const button = await addFromLibrary(page, 'Fox');
+  const door = await addFromLibrary(page, 'Car');
+  await page.evaluate(({ man, button, door }) => {
+    const e = window.__engine;
+    e.setBehaviours(button, [{ when: 'click', do: 'signal', signal: 'red' }]);
+    e.setBehaviours(door, [{ when: 'signal', do: 'toggle', signal: 'red' }, { when: 'signal', do: 'spin', signal: 'blue' }]);
+    e.setActivePlayer(man);
+  }, { man, button, door });
+  await wait(page, 300);
+  expect(await page.evaluate((id) => window.__engine.entities.get(id).entity.enabled, door)).toBe(true);
+  await page.evaluate((id) => window.__engine.behaviourRunner.click(id), button);
+  await expect.poll(() => page.evaluate((id) => window.__engine.entities.get(id).entity.enabled, door)).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+test('collecting things adds points, and stopping play resets the score', async ({ page }) => {
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  const coin = await addFromLibrary(page, 'Fox');
+  await page.evaluate(({ man, coin }) => {
+    const e = window.__engine;
+    e.setBehaviours(coin, [{ when: 'touch', do: 'collect' }]);
+    const c = e.entities.get(coin).entity.getPosition();
+    e.entities.get(man).entity.setPosition(c.x + 6, 0, c.z);
+    e.setActivePlayer(man);
+  }, { man, coin });
+  await wait(page, 300);
+  expect(await page.evaluate(() => window.__engine.behaviourRunner.score)).toBe(0);
+  // Walk the man onto it.
+  await page.evaluate(({ man, coin }) => {
+    const e = window.__engine;
+    const c = e.entities.get(coin).entity.getPosition();
+    e.entities.get(man).entity.setPosition(c.x, 0, c.z);
+  }, { man, coin });
+  await expect.poll(() => page.evaluate(() => window.__engine.behaviourRunner.score)).toBe(1);
+  expect(await page.evaluate((id) => window.__engine.entities.get(id).entity.enabled, coin)).toBe(false);
+  expect(await page.evaluate(() => !!window.__engine.behaviourRunner.scorePanel)).toBe(true);
+  await page.evaluate(() => window.__engine.clearActivePlayer());
+  await wait(page, 200);
+  expect(await page.evaluate(() => window.__engine.behaviourRunner.score)).toBe(0);
+  expect(await page.evaluate((id) => window.__engine.entities.get(id).entity.enabled, coin)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('a trampoline: bumping into it bounces the player up, again and again', async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  const pad = await addFromLibrary(page, 'Car');
+  await recordFired(page);
+  await page.evaluate(({ man, pad }) => {
+    const e = window.__engine;
+    e.setBehaviours(pad, [{ when: 'touch', do: 'bounce' }]);
+    const b = e.getWorldAabb(e.entities.get(pad).entity);
+    e.entities.get(man).entity.setPosition(b.center.x, b.center.y + b.halfExtents.y, b.center.z);
+    e.setActivePlayer(man);
+  }, { man, pad });
+  let top = 0;
+  for (let i = 0; i < 40; i++) {
+    await wait(page, 150);
+    top = Math.max(top, (await positionOf(page, man))[1]);
+  }
+  expect(top).toBeGreaterThan(3);
+  expect((await fired(page)).filter((f) => f.do === 'bounce').length).toBeGreaterThan(1);
+  expect(errors).toEqual([]);
+});
+
+test('"the player jumps", "walks away" and "now and then" fire', async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  const fox = await addFromLibrary(page, 'Fox');
+  await recordFired(page);
+  await page.evaluate(({ man, fox }) => {
+    const e = window.__engine;
+    e.setBehaviours(fox, [{ when: 'jump', do: 'hop' }, { when: 'far', do: 'say', text: 'Bye!' }, { when: 'random', do: 'shake' }]);
+    const f = e.entities.get(fox).entity.getPosition();
+    e.entities.get(man).entity.setPosition(f.x + 1, 0, f.z);
+    e.setActivePlayer(man);
+  }, { man, fox });
+  await wait(page, 500);
+  await page.evaluate(() => window.__engine.jump?.() ?? window.__engine.setMoveInput({ jump: true }));
+  await wait(page, 300);
+  await page.evaluate(() => window.__engine.setMoveInput({ jump: false }));
+  await expect.poll(async () => (await fired(page)).some((f) => f.when === 'jump'), { timeout: 5000 }).toBe(true);
+  // Walk away (put far off): "Bye!"
+  await page.evaluate(({ man, fox }) => {
+    const e = window.__engine;
+    const f = e.entities.get(fox).entity.getPosition();
+    e.entities.get(man).entity.setPosition(f.x + 10, 0, f.z);
+  }, { man, fox });
+  await expect.poll(async () => (await fired(page)).some((f) => f.when === 'far')).toBe(true);
+  await expect.poll(async () => (await fired(page)).some((f) => f.when === 'random'), { timeout: 12_000 }).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('every new action can be tried in the editor, and things are put back afterwards', async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = await openEditor(page);
+  const fox = await addFromLibrary(page, 'Fox');
+  const start = await positionOf(page, fox);
+  for (const what of ['dance', 'shake', 'wander', 'glow', 'colour', 'collect', 'signal', 'bounce']) {
+    const ok = await page.evaluate(({ id, what }) => window.__engine.tryBehaviour(id, { when: 'click', do: what, signal: 'green' }), { id: fox, what });
+    expect(ok).toBe(true);
+  }
+  // The panel lists actions in groups and asks which signal.
+  await page.evaluate((id) => {
+    const e = window.__engine;
+    e.setBehaviours(id, [{ when: 'signal', do: 'signal', signal: 'blue' }]);
+    e.selectEntity(id);
+  }, fox);
+  const rule = page.getByTestId('behaviour-rule').first();
+  await expect(rule.getByLabel('Which signal it listens for')).toHaveValue('blue');
+  await expect(rule.getByLabel('Which signal it sends')).toHaveValue('blue');
+  expect(await rule.getByLabel('Do').locator('optgroup').count()).toBeGreaterThan(2);
+  // After the previews (wandering lasts a few seconds), it's back as it was.
+  await wait(page, 7000);
+  expect(distance(await positionOf(page, fox), start)).toBeLessThan(0.01);
+  expect(await page.evaluate((id) => window.__engine.entities.get(id).entity.enabled, fox)).toBe(true);
+  expect(await page.evaluate(() => window.__engine.behaviourRunner.recoloured.size)).toBe(0);
+  expect(errors).toEqual([]);
+});
+
+// ---- Superpowers ----
+
+test('the Super Human comes with powers; they are picked in the Player tab, saved and undone', async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = await openEditor(page);
+  const hero = await addFromLibrary(page, 'Super Human');
+  expect(await page.evaluate((id) => window.__engine.getPowers(id), hero)).toEqual(['fly', 'jump', 'strength']);
+  const man = await addFromLibrary(page, 'Man');
+  expect(await page.evaluate((id) => window.__engine.getPowers(id), man)).toEqual([]);
+  await page.evaluate((id) => window.__engine.setActivePlayer(id), man);
+  await page.getByRole('tab', { name: /Player/ }).click().catch(() => {});
+  const group = page.getByRole('group', { name: 'Superpowers' });
+  await group.getByRole('button', { name: /Dash/ }).click();
+  await group.getByRole('button', { name: /Invisible/ }).click();
+  await expect(group.getByRole('button', { name: /Dash/ })).toHaveAttribute('aria-pressed', 'true');
+  expect(await page.evaluate((id) => window.__engine.getPowers(id), man)).toEqual(['dash', 'invisible']);
+  // The keys show up in the hints.
+  await expect(page.getByText('dash', { exact: true })).toBeVisible();
+  const { scene } = await page.evaluate(() => window.__engine.serializeScene({ title: 'Test' }));
+  expect(scene.entities.find((e) => e.name === 'Man').powers).toEqual(['dash', 'invisible']);
+  expect(scene.entities.find((e) => e.name === 'Super Human').powers).toEqual(['fly', 'jump', 'strength']);
+  // Undo takes them off again (quick edits can be one undo step).
+  await page.evaluate(() => window.__engine.clearActivePlayer());
+  await wait(page, 1200);
+  let undos = 0;
+  while ((await page.evaluate((id) => window.__engine.getPowers(id), man)).length && undos < 6) {
+    await page.keyboard.press('Control+z');
+    await wait(page, 300);
+    undos += 1;
+  }
+  expect(await page.evaluate((id) => window.__engine.getPowers(id), man)).toEqual([]);
+  expect(await page.evaluate((id) => window.__engine.entities.has(id), man)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('flying: Space goes up, letting go hovers, C comes back down to land', async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  await page.evaluate((id) => {
+    const e = window.__engine;
+    e.entities.get(id).entity.setPosition(0, 0, 0);
+    e.setPowers(id, ['fly']);
+    e.setActivePlayer(id);
+  }, man);
+  await wait(page, 300);
+  const ground = (await positionOf(page, man))[1];
+  const hold = (key, ms) => page.evaluate(async ({ key, ms }) => {
+    const e = window.__engine;
+    e.setMoveInput({ [key]: true });
+    await new Promise((r) => setTimeout(r, ms));
+    e.setMoveInput({ [key]: false });
+  }, { key, ms });
+  await hold('jump', 1200);
+  const up = (await positionOf(page, man))[1];
+  expect(up - ground).toBeGreaterThan(1.5);
+  await wait(page, 800);
+  expect(Math.abs((await positionOf(page, man))[1] - up)).toBeLessThan(0.3); // hovering
+  // Flies forward too.
+  const before = await positionOf(page, man);
+  await hold('forward', 800);
+  expect(distance(await positionOf(page, man), before)).toBeGreaterThan(0.4);
+  await hold('descend', 3000);
+  expect(Math.abs((await positionOf(page, man))[1] - ground)).toBeLessThan(0.1);
+  expect(await page.evaluate(() => window.__engine.flying)).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+test('super jump, super speed and dash take the character much further', async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  await page.evaluate((id) => {
+    const e = window.__engine;
+    e.entities.get(id).entity.setPosition(0, 0, 0);
+    e.setEntityRotation(id, [0, 0, 0]);
+    e.setActivePlayer(id);
+  }, man);
+  await wait(page, 300);
+  const peak = () => page.evaluate(async (id) => {
+    const e = window.__engine;
+    const y0 = e.entities.get(id).entity.getPosition().y;
+    let top = y0;
+    e.setMoveInput({ jump: true });
+    const t0 = performance.now();
+    while (performance.now() - t0 < 2200) {
+      await new Promise((r) => requestAnimationFrame(r));
+      top = Math.max(top, e.entities.get(id).entity.getPosition().y);
+    }
+    e.setMoveInput({ jump: false });
+    await new Promise((r) => setTimeout(r, 2500));
+    return top - y0;
+  }, man);
+  const normal = await peak();
+  await page.evaluate((id) => window.__engine.setPowers(id, ['jump']), man);
+  const superJump = await peak();
+  expect(superJump).toBeGreaterThan(normal * 2.5);
+  expect(superJump).toBeGreaterThan(10);
+
+  const walk = () => page.evaluate(async (id) => {
+    const e = window.__engine;
+    e.entities.get(id).entity.setPosition(0, 0, -20);
+    await new Promise((r) => setTimeout(r, 200));
+    e.setMoveInput({ forward: true });
+    await new Promise((r) => setTimeout(r, 1000));
+    e.setMoveInput({ forward: false });
+    await new Promise((r) => setTimeout(r, 600));
+    return e.entities.get(id).entity.getPosition().z + 20;
+  }, man);
+  const slow = await walk();
+  await page.evaluate((id) => window.__engine.setPowers(id, ['speed']), man);
+  const fast = await walk();
+  expect(fast).toBeGreaterThan(slow * 2);
+
+  // Dash: Q shoots it about 6 m forward; without the power Q does nothing.
+  await page.evaluate((id) => window.__engine.setPowers(id, []), man);
+  const dashBy = () => page.evaluate(async (id) => {
+    const e = window.__engine;
+    e.entities.get(id).entity.setPosition(0, 0, 0);
+    await new Promise((r) => setTimeout(r, 100));
+    e.setMoveInput({ dash: true });
+    e.setMoveInput({ dash: false });
+    await new Promise((r) => setTimeout(r, 100));
+    return e.entities.get(id).entity.getPosition().z;
+  }, man);
+  expect(Math.abs(await dashBy())).toBeLessThan(0.1);
+  await page.evaluate((id) => window.__engine.setPowers(id, ['dash']), man);
+  expect(await dashBy()).toBeGreaterThan(5);
+  expect(errors).toEqual([]);
+});
+
+test('super strength pushes a full-size car; a force blast throws things away', async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  const car = await addFromLibrary(page, 'Car');
+  const box = await addFromLibrary(page, 'Car');
+  await page.evaluate(({ man, car, box }) => {
+    const e = window.__engine;
+    e.setEntityScaleLevel(car, 60);
+    e.setEntityScaleLevel(box, -60);
+    e.entities.get(man).entity.setPosition(5, 0, 0);
+    e.setEntityRotation(man, [0, 90, 0]);
+    e.entities.get(car).entity.setPosition(16, 0, 0);
+    e.entities.get(box).entity.setPosition(-10, 0, 10);
+    e.setPhysics(car, 'push');
+    e.setPhysics(box, 'push');
+    e.setPowers(man, ['strength', 'blast']);
+    e.setActivePlayer(man);
+  }, { man, car, box });
+  await page.waitForFunction(() => window.__engine.behaviourRunner.physics.world, null, { timeout: 30_000 });
+  await wait(page, 800);
+  expect(await page.evaluate((id) => window.__engine.behaviourRunner.physics.isHeavy(id), car)).toBe(false);
+  // Start just in front of the car, then walk into it.
+  await page.evaluate(({ man, car }) => {
+    const e = window.__engine;
+    const b = e.getWorldAabb(e.entities.get(car).entity);
+    e.entities.get(man).entity.setPosition(b.center.x - b.halfExtents.x - 1, 0, b.center.z);
+  }, { man, car });
+  await wait(page, 300);
+  const carStart = await positionOf(page, car);
+  await page.evaluate(async () => {
+    const e = window.__engine;
+    e.setMoveInput({ forward: true });
+    await new Promise((r) => setTimeout(r, 3500));
+    e.setMoveInput({ forward: false });
+  });
+  expect((await positionOf(page, car))[0] - carStart[0]).toBeGreaterThan(1);
+
+  // Blast: the small thing next to it flies away from it.
+  await page.evaluate(({ man, box }) => {
+    const e = window.__engine;
+    const b = e.entities.get(box).entity.getPosition();
+    e.entities.get(man).entity.setPosition(b.x + 1.5, 0, b.z);
+  }, { man, box });
+  await wait(page, 300);
+  const boxStart = await positionOf(page, box);
+  await page.evaluate(() => { const e = window.__engine; e.setMoveInput({ blast: true }); e.setMoveInput({ blast: false }); });
+  await wait(page, 1500);
+  const boxEnd = await positionOf(page, box);
+  expect(boxStart[0] - boxEnd[0]).toBeGreaterThan(2); // away from the man, who is on its +x side
+  expect(errors).toEqual([]);
+});
+
+test('invisible: see-through, and "follow the player" stops noticing you', async ({ page }) => {
+  const errors = await openEditor(page);
+  const man = await addFromLibrary(page, 'Man');
+  const fox = await addFromLibrary(page, 'Fox');
+  await page.evaluate(({ fox, man }) => {
+    const e = window.__engine;
+    const f = e.entities.get(fox).entity.getPosition();
+    e.entities.get(man).entity.setPosition(f.x + 8, f.y, f.z);
+    e.setBehaviours(fox, [{ when: 'start', do: 'follow' }]);
+    e.setPowers(man, ['invisible']);
+  }, { fox, man });
+  const start = await positionOf(page, fox);
+  await page.evaluate((id) => window.__engine.setActivePlayer(id), man);
+  await wait(page, 2000);
+  expect(distance(await positionOf(page, fox), start)).toBeLessThan(0.2);
+  const opacity = await page.evaluate((id) => {
+    const r = window.__engine.entities.get(id);
+    return r.entity.findComponents('render')[0].meshInstances[0].material.opacity;
+  }, man);
+  expect(opacity).toBeLessThan(0.5);
+  // Turning it off: seen again, and solid again.
+  await page.evaluate((id) => window.__engine.setPowers(id, []), man);
+  await expect.poll(async () => distance(await positionOf(page, fox), start), { timeout: 5000 }).toBeGreaterThan(1);
+  const solid = await page.evaluate((id) => {
+    const r = window.__engine.entities.get(id);
+    return r.entity.findComponents('render')[0].meshInstances[0].material.opacity;
+  }, man);
+  expect(solid).toBe(1);
   expect(errors).toEqual([]);
 });

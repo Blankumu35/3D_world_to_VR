@@ -16,6 +16,7 @@ import {
   TEXT,
   MUTED
 } from './panelStyles';
+import { BehavioursPanel } from './BehavioursPanel';
 
 /**
  * TransformPanel ("Things" tab of SidePanel, when something is selected)
@@ -42,6 +43,9 @@ export function TransformPanel({
   onSetVehicle,
   onFlipPart,
   onSetWander,
+  onSetBehaviours,
+  onTryBehaviour,
+  onSetPhysics,
   partPicking
 }) {
   if (!selection) {
@@ -175,6 +179,32 @@ export function TransformPanel({
             <p style={hintStyle}>It stands still while it's picked here, so you can move it. Click ← All things to let it go.</p>
           )}
         </div>
+      )}
+
+      {onSetPhysics && selection.type !== 'environment' && !selection.isPart && (
+        <div style={sectionStyle} data-testid="physics">
+          <span style={sectionLabelStyle}>When it's bumped</span>
+          <div style={{ ...rowStyle, flexWrap: 'wrap' }}>
+            {PHYSICS_CHOICES.map((c) => (
+              <button
+                key={c.id ?? 'none'}
+                style={(selection.physics || null) === c.id ? chipActiveStyle : chipStyle}
+                onClick={() => onSetPhysics(c.id)}
+                aria-pressed={(selection.physics || null) === c.id}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+          <p style={hintStyle}>
+            {PHYSICS_CHOICES.find((c) => c.id === (selection.physics || null))?.hint}
+            {selection.physics && selection.wander && ' While it walks about by itself, it stays on its feet.'}
+          </p>
+        </div>
+      )}
+
+      {onSetBehaviours && selection.type !== 'environment' && (
+        <BehavioursPanel rules={selection.behaviours || []} onChange={onSetBehaviours} onTry={onTryBehaviour} />
       )}
 
       {onSetVehicle && selection.type !== 'environment' && (
@@ -498,3 +528,10 @@ function metres(m) {
 // Models the server holds a copy of, so it can send them off to be rigged.
 
 const duplicateButtonStyle = { ...chipStyle, width: '100%', minHeight: '40px' };
+
+// How a thing moves when bumped while the world is played (physics.js).
+const PHYSICS_CHOICES = [
+  { id: null, label: '🧱 Stays put', hint: 'It stays where it is. Other things bump into it.' },
+  { id: 'push', label: '📦 Can be pushed', hint: 'When you play, walk into it or click it to push it over. It falls if nothing holds it up.' },
+  { id: 'bouncy', label: '⚽ Bouncy', hint: 'When you play, it rolls and bounces like a ball. Walk into it or click it to kick it.' }
+];

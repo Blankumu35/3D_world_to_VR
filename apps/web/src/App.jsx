@@ -154,6 +154,8 @@ export function App() {
   const [tourOpen, setTourOpen] = useState(false);
   // What's loading right now, for the panel over the 3D view (LoadingPanel).
   const [loadingItems, setLoadingItems] = useState([]);
+  // How heavy the world is for a headset (WeightMeter in the top bar).
+  const [worldWeight, setWorldWeight] = useState(null);
   // 'rich' | 'simple': how the 3D view is drawn on this computer (graphics.js).
   const [graphics, setGraphicsState] = useState(readGraphics);
   // The current player's (or driven vehicle's) top speed and pick-up, and
@@ -295,7 +297,7 @@ export function App() {
   // Shared by: library-card click, library-card drag-drop onto the canvas,
   // and the "upload your own" file/URL form — all three go through the same
   // engine call so objects and environments behave consistently everywhere.
-  const handleAddAsset = async ({ id, source, name, type, assetRef: givenRef, preset, interaction, vehicle }, screenPos) => {
+  const handleAddAsset = async ({ id, source, name, type, assetRef: givenRef, preset, interaction, vehicle, living, powers }, screenPos) => {
     if (!engineRef.current) return;
 
     setIsImporting(true);
@@ -314,7 +316,7 @@ export function App() {
       const assetRef = givenRef ?? (id ? { source: 'builtin', id } : null);
       const loadOptions = isEnvironment
         ? { targetSize: 0, autoSelect: false, name, type: 'environment', assetRef }
-        : { name, type: 'object', assetRef, dropAt };
+        : { name, type: 'object', assetRef, dropAt, living: living || null };
 
       await engineRef.current.loadGlbAsset(assetId, source, position, loadOptions);
 
@@ -324,6 +326,8 @@ export function App() {
       // Library items can come with a behaviour, e.g. the Guide opens its chat.
       if (interaction) engineRef.current.setInteractable(assetId, interaction);
       if (vehicle) engineRef.current.setVehicle(assetId, true);
+      // The Super Human comes with superpowers.
+      if (powers?.length) engineRef.current.setPowers(assetId, powers);
       if (!isEnvironment) autoRigNew(assetId);
 
       if (isEnvironment) {
@@ -511,6 +515,17 @@ export function App() {
     setPlayerMovement(movingId ? engineRef.current?.getMovement(movingId) || null : null);
     setSpeedInfo(null);
   }, [movingId, driving?.mode]);
+  // The played character's superpowers (superpowers.js).
+  const [playerPowers, setPlayerPowers] = useState([]);
+  useEffect(() => {
+    setPlayerPowers(playerEntityId ? engineRef.current?.getPowers(playerEntityId) || [] : []);
+  }, [playerEntityId]);
+  const handlePowersChange = (powers) => {
+    const engine = engineRef.current;
+    if (!engine || !playerEntityId) return;
+    engine.setPowers(playerEntityId, powers);
+    setPlayerPowers(engine.getPowers(playerEntityId));
+  };
   const handleMovementChange = (partial) => {
     const engine = engineRef.current;
     if (!engine || !movingId) return;
@@ -532,6 +547,22 @@ export function App() {
     if (!engine || !selection) return;
     engine.setWander(selection.id, on);
     setSelection(engine.getTransform(selection.id));
+  };
+  // "What it does": the selected thing's "When ..., do ..." rules.
+  const handleSetBehaviours = (rules) => {
+    const engine = engineRef.current;
+    if (!engine || !selection) return;
+    engine.setBehaviours(selection.id, rules);
+    setSelection(engine.getTransform(selection.id));
+  };
+  const handleSetPhysics = (mode) => {
+    const engine = engineRef.current;
+    if (!engine || !selection) return;
+    engine.setPhysics(selection.id, mode);
+    setSelection(engine.getTransform(selection.id));
+  };
+  const handleTryBehaviour = (rule) => {
+    engineRef.current?.tryBehaviour(selection?.id, rule);
   };
   const handleFlipPart = (flip) => {
     const engine = engineRef.current;
@@ -905,6 +936,15 @@ export function App() {
     setPlayerView(mode);
   };
 
+  // Re-measure when things are added, removed or swapped (a rigged copy),
+  // and when loading finishes (a model's meshes arrive after it's listed).
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return undefined;
+    const timer = setTimeout(() => setWorldWeight(engine.measureWorldWeight()), 150);
+    return () => clearTimeout(timer);
+  }, [sceneItems, loadingItems]);
+
   return (
     // Page layout: a bar across the top, the library on the left, the 3D
     // view in the middle and the controls on the right. Each has its own
@@ -933,6 +973,7 @@ export function App() {
           onRedo={handleRedo}
           canUndo={history.canUndo && !history.busy && !isImporting}
           canRedo={history.canRedo && !history.busy && !isImporting}
+          worldWeight={worldWeight}
         />
       </header>
       <aside data-tour="library" style={{ ...columnStyle, gridArea: 'left', borderRight: '1px solid #E2E8F0' }}>
@@ -969,6 +1010,7 @@ export function App() {
           onMoveInputChange={handleMoveInputChange}
           driving={driving?.mode || null}
           visible={!!playerEntityId}
+          powers={playerPowers}
         />
         <InteractionHud prompt={interactionPrompt} message={interactionMessage} speed={playerEntityId ? speedInfo : null} />
         <GuidePanel open={guideOpen} onOpenChange={setGuideOpen} />
@@ -1030,6 +1072,9 @@ export function App() {
                 onSetVehicle={handleSetVehicle}
                 onFlipPart={handleFlipPart}
                 onSetWander={handleSetWander}
+                onSetBehaviours={handleSetBehaviours}
+                onTryBehaviour={handleTryBehaviour}
+                onSetPhysics={handleSetPhysics}
                 partPicking={partPicking}
               />
             ) : (
@@ -1048,6 +1093,8 @@ export function App() {
                 onSelectPlayer={handleSelectPlayer}
                 onExitPlayerMode={handleExitPlayerMode}
                 onChangeViewMode={handleChangeViewMode}
+                powers={playerPowers}
+                onPowersChange={handlePowersChange}
                 jumpHeight={jumpHeight}
                 onJumpHeightChange={setJumpHeight}
                 driving={driving}

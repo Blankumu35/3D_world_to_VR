@@ -156,6 +156,7 @@ npx @gltf-transform/cli optimize "path/to/scene.gltf" "path/to/out.glb" --textur
 
 ## Credits
 
+- Physics while a world is played: [Rapier](https://rapier.rs/) (`@dimforge/rapier3d-compat`, Apache-2.0), loaded only when a world has something that can be pushed or bounces (`apps/web/src/playcanvas/physics.js`).
 - "full_gameready_city_buildings" by [ap-school](https://sketchfab.com/ap-school), [Sketchfab](https://sketchfab.com/3d-models/full-gameready-city-buildings-19d5a4e5416c458982486e608a34930b), licensed under [CC-BY-4.0](http://creativecommons.org/licenses/by/4.0/).
 - `fox.glb`: "Fox" from the [Khronos glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox); low-poly fox by PixelMannen (CC0), rigging and animation by @tomkranis (CC-BY-4.0), glTF conversion by @AsoboStudio and @scurest.
 - `super_human.glb`: "Injured Super Human | Male T Pose Rigged Free" by [9A Films / Nihar Arora](https://sketchfab.com/Nihar-9Afilms), [Sketchfab](https://sketchfab.com/3d-models/injured-super-human-male-t-pose-rigged-free-3436ef3c4c7f4e2ba1367f1d7d33ac24), licensed under [CC-BY-4.0](http://creativecommons.org/licenses/by/4.0/). Changed: its parts put into one scale and the right way up, its skeleton removed (the editor rigs it again), and its textures made smaller (`tools/fix-super-human.mjs`, `tools/shrink-textures.mjs`).

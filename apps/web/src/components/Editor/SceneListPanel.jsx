@@ -14,15 +14,16 @@ import {
 /**
  * SceneListPanel ("Things" tab of SidePanel, when nothing is selected)
  * Everything in the current world: places (environments) first, then
- * objects. Clicking a row selects it, which opens its edit controls
+ * people and animals (living things), then objects. Clicking a row selects it, which opens its edit controls
  * (TransformPanel) in the same tab. 🔍 moves the camera to look at it, for
  * things that are off-screen or hidden behind something bigger.
  *
- * items: AppManager.listSceneItems() — [{ id, name, type, source, isPlayer, interactable }]
+ * items: AppManager.listSceneItems() — [{ id, name, type, living, source, isPlayer, interactable }]
  */
 export function SceneListPanel({ items, onSelect, onFocus }) {
   const places = items.filter((i) => i.type === 'environment');
-  const objects = items.filter((i) => i.type !== 'environment');
+  const beings = items.filter((i) => i.type !== 'environment' && i.living);
+  const objects = items.filter((i) => i.type !== 'environment' && !i.living);
 
   if (items.length === 0) {
     return (
@@ -46,8 +47,11 @@ export function SceneListPanel({ items, onSelect, onFocus }) {
         {places.length > 0 && (
           <Group label={`Places (${places.length})`} items={places} onSelect={onSelect} onFocus={onFocus} first />
         )}
+        {beings.length > 0 && (
+          <Group label={`People & animals (${beings.length})`} items={beings} onSelect={onSelect} onFocus={onFocus} first={!places.length} />
+        )}
         {objects.length > 0 && (
-          <Group label={`Objects (${objects.length})`} items={objects} onSelect={onSelect} onFocus={onFocus} first={!places.length} />
+          <Group label={`Objects (${objects.length})`} items={objects} onSelect={onSelect} onFocus={onFocus} first={!places.length && !beings.length} />
         )}
       </div>
       <div style={{ ...sectionStyle, paddingBottom: 0 }}>

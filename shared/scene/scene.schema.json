@@ -438,6 +438,100 @@
             }
           }
         },
+        "behaviours": {
+          "description": "\"When ..., do ...\" rules (apps/web/src/playcanvas/behaviours.js): what it does while the world is played.",
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "type": "object",
+            "required": [
+              "when",
+              "do"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "when": {
+                "enum": [
+                  "start",
+                  "near",
+                  "far",
+                  "touch",
+                  "click",
+                  "hit",
+                  "jump",
+                  "signal",
+                  "every",
+                  "random"
+                ]
+              },
+              "do": {
+                "enum": [
+                  "spin",
+                  "hop",
+                  "launch",
+                  "dance",
+                  "shake",
+                  "grow",
+                  "wander",
+                  "follow",
+                  "flee",
+                  "face",
+                  "glow",
+                  "colour",
+                  "toggle",
+                  "bounce",
+                  "collect",
+                  "signal",
+                  "sound",
+                  "say"
+                ]
+              },
+              "seconds": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 60
+              },
+              "sound": {
+                "enum": [
+                  "chime",
+                  "pop",
+                  "boing",
+                  "horn",
+                  "tada"
+                ]
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "signal": {
+                "enum": [
+                  "red",
+                  "blue",
+                  "green",
+                  "yellow"
+                ]
+              }
+            }
+          }
+        },
+        "physics": {
+          "description": "How it moves when bumped while the world is played (physics.js): pushed about like a box, or bouncy like a ball. Left out, it stays put.",
+          "enum": [
+            "push",
+            "bouncy"
+          ]
+        },
+        "powers": {
+          "description": "Superpowers it has while you play as it (superpowers.js).",
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 7,
+          "items": {
+            "enum": ["fly", "jump", "speed", "strength", "blast", "dash", "invisible"]
+          }
+        },
         "part": {
           "description": "Taken out of an environment in this world: which one, and the triangle that was clicked (numbered in the environment's model), so it can be taken out again on load.",
           "type": "object",

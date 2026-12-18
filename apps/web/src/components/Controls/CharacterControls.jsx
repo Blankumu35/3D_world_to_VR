@@ -14,7 +14,7 @@ import { useKeyboardMovement } from './usekeyboardMovement';
  * no dependency on what's currently selected and works whether the camera
  * is orbiting or already standing inside an environment.
  */
-export function CharacterControls({ onMoveInputChange, driving = null, visible = true }) {
+export function CharacterControls({ onMoveInputChange, driving = null, visible = true, powers = [] }) {
   const [isMoving, setIsMoving] = useState(false);
 
   useKeyboardMovement((input) => {
@@ -25,7 +25,13 @@ export function CharacterControls({ onMoveInputChange, driving = null, visible =
   // The keys still work without a character (they walk the camera); the
   // reminder only shows while you're being someone.
   if (!visible) return null;
-  const hints = HINTS[driving] || HINTS.walk;
+  let hints = HINTS[driving] || HINTS.walk;
+  if (!driving && powers.length) {
+    // Superpowers change Space and add keys.
+    if (powers.includes('fly')) hints = hints.filter(([k]) => k[0] !== 'Space').concat([[['Space'], 'fly up'], [['C'], 'fly down']]);
+    if (powers.includes('blast')) hints = hints.concat([[['F'], 'force blast']]);
+    if (powers.includes('dash')) hints = hints.concat([[['Q'], 'dash']]);
+  }
   return (
     <div style={{ ...hintStyle, opacity: isMoving ? 0.35 : 0.95 }}>
       {hints.map(([keys, text]) => (

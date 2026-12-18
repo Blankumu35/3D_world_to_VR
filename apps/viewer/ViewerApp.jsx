@@ -46,6 +46,8 @@ export function ViewerApp() {
       { readOnly: true }
     );
     engineRef.current = engine;
+    // For the browser tests, as in the editor.
+    if (import.meta.env.DEV) window.__engine = engine;
     setVr({ available: engine.isVRAvailable(), inVR: false });
     return () => {
       engine.destroy();

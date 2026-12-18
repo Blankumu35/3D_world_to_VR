@@ -27,7 +27,7 @@ function toPayload(item) {
       preset: item.preset || null
     };
   }
-  return { id: item.id, source: item.url, name: item.name, type: item.type, interaction: item.interaction || null, vehicle: !!item.vehicle, preset: item.preset || null };
+  return { id: item.id, source: item.url, name: item.name, type: item.type, interaction: item.interaction || null, vehicle: !!item.vehicle, preset: item.preset || null, living: !!item.living, powers: item.powers || null };
 }
 
 /** "https://x.org/models/red-bike.glb?v=2" -> "red-bike.glb" */
@@ -61,7 +61,7 @@ function nameFromUrl(url) {
  * reloads.
  */
 export function AssetLibraryPanel({ onAddAsset, isImporting, libraryVersion = 0 }) {
-  const [activeTab, setActiveTab] = useState('objects'); // 'objects' | 'environments'
+  const [activeTab, setActiveTab] = useState('objects'); // 'objects' | 'beings' | 'environments'
   const [urlInput, setUrlInput] = useState('');
   const [keep, setKeep] = useState(true);
   const [kept, setKept] = useState([]); // [{ id, name, type, url, ... }]
@@ -72,7 +72,8 @@ export function AssetLibraryPanel({ onAddAsset, isImporting, libraryVersion = 0 
   const busy = isImporting || isKeeping;
   const currentType = activeTab === 'environments' ? 'environment' : 'object';
   const builtIn = getLibraryFor(activeTab);
-  const keptHere = kept.filter((item) => item.type === currentType).map((item) => ({ ...item, kept: true }));
+  // My things go with objects (or places); the Living tab is the built-in people and animals.
+  const keptHere = activeTab === 'beings' ? [] : kept.filter((item) => item.type === currentType).map((item) => ({ ...item, kept: true }));
 
   // Load "My things" on start and after something is saved from the world.
   // If the server is off, the built-in cards still work; the note explains
@@ -230,6 +231,13 @@ export function AssetLibraryPanel({ onAddAsset, isImporting, libraryVersion = 0 
           onClick={() => setActiveTab('objects')}
         >
           📦 Objects
+        </button>
+        <button
+          style={activeTab === 'beings' ? tabButtonActiveStyle : tabButtonStyle}
+          onClick={() => setActiveTab('beings')}
+          title="People and animals"
+        >
+          🐾 Living
         </button>
         <button
           style={activeTab === 'environments' ? tabButtonActiveStyle : tabButtonStyle}

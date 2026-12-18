@@ -16,7 +16,10 @@ export const KEY_BINDINGS = {
   // "Jump height").
   jump: ['Space'],
   // Flying: Space goes up, C comes down.
-  descend: ['KeyC']
+  descend: ['KeyC'],
+  // Superpowers: force blast and dash (only if the character has them).
+  blast: ['KeyF'],
+  dash: ['KeyQ']
 };
 
 /** Returns the movement action a key code maps to, or null if it's unbound. */

@@ -1,4 +1,5 @@
 import React from 'react';
+import { WeightMeter } from './WeightMeter';
 
 /**
  * ScenePanel
@@ -9,6 +10,7 @@ import React from 'react';
  * was last saved; `lastAutosave` the last automatic save to this browser.
  * "View in VR" opens ViewInVRDialog (via onViewInVR). Undo and redo step
  * through the engine's history (also Ctrl+Z / Ctrl+Y, handled in App).
+ * WeightMeter shows how heavy the world is for a headset.
  */
 export function ScenePanel({
   title,
@@ -26,7 +28,8 @@ export function ScenePanel({
   onUndo,
   onRedo,
   canUndo,
-  canRedo
+  canRedo,
+  worldWeight
 }) {
   const time = (d) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -81,6 +84,7 @@ export function ScenePanel({
         </span>
       )}
       <div style={{ ...groupStyle, marginLeft: 'auto' }}>
+        <WeightMeter weight={worldWeight} />
         {onShowTour && (
           <button style={iconButtonStyle} onClick={onShowTour} title="Show me around" aria-label="Show me around">
             ?
